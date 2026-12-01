@@ -279,4 +279,25 @@ uint32_t CalcCrc32(const unsigned char *buf, uint32_t len)
     return crc32_z(crc, buf, len);
 }
 
+uint32_t CalcCrc32_2(const unsigned char *buf, uint32_t len)
+{
+    // 与 zlib 一致：空指针用于获取初始 CRC 值，与 len 无关。
+    if(buf == nullptr)
+    {
+        return 0;
+    }
+
+    // CRC-32/ISO-HDLC：反射多项式 0xEDB88320，初值与最终异或值均为全 1。
+    uint32_t crc = 0xFFFFFFFFU;
+    for(uint32_t i = 0; i < len; ++i)
+    {
+        crc ^= buf[i];
+        for(int bit = 0; bit < 8; ++bit)
+        {
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
+        }
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
 } // namespace kit

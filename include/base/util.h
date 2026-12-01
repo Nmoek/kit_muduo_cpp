@@ -176,5 +176,13 @@ size_t AlignToCachePage(size_t n, size_t page = GetCachePageSize());
  * @return uint32_t 
  */
 uint32_t CalcCrc32(const unsigned char *buf, uint32_t len);
+
+/**
+ * @brief 不依赖外部库的 CRC32，与 CalcCrc32 的计算结果一致
+ * @param buf 数据指针，为 nullptr 时返回 0
+ * @param len 数据字节数
+ * @return uint32_t CRC32 校验值
+ */
+uint32_t CalcCrc32_2(const unsigned char *buf, uint32_t len);
 } // namespace kit
 #endif
