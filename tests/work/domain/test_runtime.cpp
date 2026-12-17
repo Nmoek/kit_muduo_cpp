@@ -189,7 +189,7 @@ struct RuntimeInteractionPipeline
     RuntimeInteractionPipeline(int64_t project_id,
                                int64_t protocol_id,
                                bool include_project_notice = true)
-        : hub(std::make_shared<ProtocolInteractionHub>())
+        : hub(std::make_shared<InteractionInstantSink>())
         , collector(std::make_shared<RuntimeInteractionCollector>())
         , publisher(
             std::vector<std::shared_ptr<InteractionSink>>{
@@ -249,7 +249,7 @@ struct RuntimeInteractionPipeline
         };
     }
 
-    std::shared_ptr<ProtocolInteractionHub> hub;
+    std::shared_ptr<InteractionInstantSink> hub;
     std::shared_ptr<RuntimeInteractionCollector> collector;
     ProtocolInteractionPublisher publisher;
     SubscribeWithCatchUpResult subscription;
@@ -1408,7 +1408,7 @@ TEST(HttpProjectRuntimeSuite, RuntimeEncodesMultipartResponseAndCapturesAttachme
     ASSERT_EQ(record.response.body.attachments.size(), 2U);
     ASSERT_EQ(record.binary_sidecars.size(), 1U);
     ASSERT_NE(record.binary_sidecars.front().bytes, nullptr);
-    EXPECT_EQ(*record.binary_sidecars.front().bytes,
+    EXPECT_EQ(record.binary_sidecars.front().bytes->Prefix(record.binary_sidecars.front().bytes->size()),
               (std::vector<uint8_t>{0x89, 'P', 'N', 'G'}));
 
     bool found_text = false;

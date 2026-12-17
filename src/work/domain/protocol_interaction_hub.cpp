@@ -7,24 +7,27 @@
  * @copyright Copyright (c) 2026 Kewin Li
  */
 #include "domain/domain_log.h"
+#include "domain/history/history.h"
 #include "domain/protocol_interaction.h"
 #include "domain/protocol_interaction_observation.h"
 #include "domain/protocol_interaction_hub.h"
 
+
 #include <exception>
 #include <mutex>
+#include <memory>
+
+using namespace kit_muduo;
 
 namespace kit_domain {
 
-
-
-ProtocolInteractionHub::ProtocolInteractionHub()
+InteractionInstantSink::InteractionInstantSink()
     :next_subscriber_id_(1)
 {
 
 }
 
-void ProtocolInteractionHub::publish(InteractionRecord record)
+void InteractionInstantSink::publish(InteractionRecord record)
 {
     CallBackVec cbs;
 
@@ -58,7 +61,7 @@ void ProtocolInteractionHub::publish(InteractionRecord record)
 
 }
 
-SubscribeWithCatchUpResult ProtocolInteractionHub::subscribeWithCatchUp(
+SubscribeWithCatchUpResult InteractionInstantSink::subscribeWithCatchUp(
     InteractionSubscribeFilter filter,
     InteractionRecordCacheContainer container,
     InteractionCallback cb)
@@ -186,14 +189,14 @@ SubscribeWithCatchUpResult ProtocolInteractionHub::subscribeWithCatchUp(
     return result;
 }
 
-void ProtocolInteractionHub::unsubcribe(uint64_t subscriber_id)
+void InteractionInstantSink::unsubcribe(uint64_t subscriber_id)
 {
     std::unique_lock<std::mutex> lock(mtx_);
     subscribers_.erase(subscriber_id);
 }
 
 
-bool ProtocolInteractionHub::matchSubscriber(const SubscriberEntry &entry, const InteractionRecord &record) const
+bool InteractionInstantSink::matchSubscriber(const SubscriberEntry &entry, const InteractionRecord &record) const
 {
     const InteractionSubscribeFilter &filter = entry.filter;
 
@@ -246,4 +249,5 @@ bool ProtocolInteractionHub::matchSubscriber(const SubscriberEntry &entry, const
     return false;
 }
 
-}
+
+} // namespace kit_domain

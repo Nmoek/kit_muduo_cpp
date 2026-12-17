@@ -7,6 +7,9 @@
  * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "net/http/http_server.h"
+#include "net/http/http_response_sender.h"
+#include "net/tcp_connection.h"
+#include "net/event_loop.h"
 #include "net/call_backs.h"
 #include "net/http/http_context.h"
 #include "net/http/http_parser.h"
@@ -241,6 +244,8 @@ void HttpServer::onConnect(TcpConnectionPtr conn)
     }
     else
     {
+        auto context=std::static_pointer_cast<HttpContext>(conn->getContext());
+        if(context) { context->abortResponse(); }
         HTTP_F_INFO("==> disconnected connection  fd[%d][%s] \n", conn->fd(), conn->peerAddr().toIpPort().c_str());
     }
 }
@@ -277,6 +282,7 @@ void HttpServer::onMessage(TcpConnectionPtr conn, Buffer *buf, TimeStamp receive
         return;
     }
  
+    if(context->responseInFlight()) { return; }
     while(buf->readableBytes() > 0)
     {
         size_t before_len = buf->readableBytes();
@@ -298,6 +304,16 @@ void HttpServer::onMessage(TcpConnectionPtr conn, Buffer *buf, TimeStamp receive
             HTTP_F_DEBUG("http data not complete! %lu --> %lu \n", before_len, buf->readableBytes());
             break;
         }
+        context->markResponseInFlight();
+        conn->stopRead();
+        // 自定义 HttpCallback 若直接发送内存响应，仍在 write-complete 后恢复读取。
+        conn->setWriteCompleteCallback([context](const TcpConnectionPtr& connection) {
+            if(connection->getContext().get()!=context.get()) { return; }
+            connection->setWriteCompleteCallback({});
+            if(context->response()->connectionClosed()) { connection->shutdown(); return; }
+            connection->setContext(std::make_shared<HttpContext>());
+            connection->startRead();
+        });
         // TODO 未来middlewire责任链处理都放在这里
         // 权限校验
         if(_authCallBack)
@@ -322,10 +338,7 @@ void HttpServer::onMessage(TcpConnectionPtr conn, Buffer *buf, TimeStamp receive
 
                 sendResponse(conn, context, resp->connectionClosed());
 
-                // 重置conn中的上下文
-                context = std::make_shared<HttpContext>();
-                conn->setContext(context);
-                continue;
+                return;
             }
         }
 
@@ -355,6 +368,7 @@ void HttpServer::onMessage(TcpConnectionPtr conn, Buffer *buf, TimeStamp receive
                     _ws_server->onOpen(conn);
                     // 兜底处理剩余字节
                     _ws_server->drainRemainingWebSocketBytes(conn, buf, receiveTime);
+                    conn->startRead();
                     // 注意必须返回, websocket session 接管生命周期
                     return;
                 }
@@ -386,10 +400,8 @@ void HttpServer::onMessage(TcpConnectionPtr conn, Buffer *buf, TimeStamp receive
             sendResponse(conn, context, true);
             return;
         }
-        // 重置conn中的上下文
-        context = std::make_shared<HttpContext>();
-        conn->setContext(context);
-
+        // sendResponse 的状态机在整个有限 body 发送完后重置 context 并恢复读取。
+        return;
     }
 
 
@@ -410,14 +422,23 @@ void HttpServer::handleRequest(TcpConnectionPtr conn, HttpContextPtr ctx)
                 || (Version::kHttp10 == req->version().toInt() && !HeaderContainsToken(connection, "keep-alive"));
         resp->setConnectionClosed(closed);
 
-        dispatch->handle(conn, ctx);
-    
+        try { dispatch->handle(conn, ctx); }
+        catch(...)
+        {
+            // 异步任务中的异常由这里组装响应，不能只留在被丢弃的 future 中。
+            ServerErr500Servlet::Handle(conn,ctx); resp->resetBodyData(); resp->setConnectionClosed(true);
+        }
         sendResponse(conn, ctx, resp->connectionClosed());
         return;
     };
 
     if(_isPool)
     {
+        if(_businessThreadPoolConfig.max_task_queue<=0)
+        {
+            ServiceUnavailable503Servlet::Handle(conn,ctx);
+            sendResponse(conn,ctx,true); return;
+        }
         auto submit_result = _businessThreadPool.trySubmitTask(_businessThreadPoolConfig.submit_timeout_ms, work_func, conn, ctx, _dispatch);
 
         if(!submit_result.ok())
@@ -438,17 +459,15 @@ void HttpServer::handleRequest(TcpConnectionPtr conn, HttpContextPtr ctx)
 
 void HttpServer::sendResponse(TcpConnectionPtr conn, HttpContextPtr ctx, bool close_after_send)
 {
-    auto resp = ctx->response();
-    auto response_bytes = std::make_shared<std::vector<uint8_t>>(resp->toBytes());
-
-    conn->send(*response_bytes);
-    if(close_after_send)
+    // 101 的后续生命周期已由 WebSocket 接管，握手必须先于 onOpen 的任何帧提交。
+    if(ctx->response()->stateCode().toInt()==StateCode::k101SwitchingProtocols)
     {
-        conn->shutdown();
+        conn->setWriteCompleteCallback({});
+        conn->send(ctx->response()->toBytes());
         return;
     }
+    SendFiniteHttpResponse(std::move(conn),std::move(ctx),close_after_send);
 
-    return;
 }
 
 }

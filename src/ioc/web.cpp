@@ -16,6 +16,7 @@
 #include "web/web_protocol.h"
 #include "web/web_user.h"
 #include "web/web_protocol_interaction.h"
+#include "web/web_history.h"
 #include "app_config.h"
 
 using namespace kit_muduo;
@@ -58,7 +59,8 @@ std::shared_ptr<kit_muduo::http::HttpServer> InitWebServer(kit_muduo::EventLoop 
     ProtocolHandler *protocHdl,
     AuthHandler *authHdl,
     UserHandler *userHdl,
-    ProtocolInteractionHandler *interHdl)
+    ProtocolInteractionHandler *interHdl,
+    InteractionHistoryHandler *historyHdl)
 {
     const auto& web_server_config = MakeWebServerStartupConfig();
 
@@ -88,6 +90,7 @@ std::shared_ptr<kit_muduo::http::HttpServer> InitWebServer(kit_muduo::EventLoop 
     projHdl->RegisterRoutes(server);
     protocHdl->RegisterRoutes(server);
     interHdl->RegisterRoutes(server);
+    if(historyHdl) { historyHdl->RegisterRoutes(server); }
     
     return server;
 }

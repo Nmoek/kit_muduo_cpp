@@ -41,3 +41,11 @@ tests/benchmarks/results/
 *.exe
 *.openapi*
 *.log
+
+# 历史模块运行数据和验证产物
+/history/
+__pycache__/
+*.pyc
+/web/test-result/
+!deploy/history/README.md
+!tools/kit_interaction_tool/README.md

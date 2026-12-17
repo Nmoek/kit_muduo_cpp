@@ -12,8 +12,15 @@
 #include "base/noncopyable.h"
 #include "domain/protocol_interaction.h"
 #include "domain/protocol_interaction_observation.h"
+#include "domain/history/history_limits.h"
+#include "domain/history/history.h"
+#include "base/bounded_lock_free_queue.h"
+#include "base/thread.h"
 
 #include <mutex>
+#include <chrono>
+#include <functional>
+#include <memory>
 
 namespace kit_domain {
 
@@ -74,14 +81,18 @@ struct InteractionRecordCacheContainer
     std::optional<uint64_t> after_project_seq;
 };
 
-class ProtocolInteractionHub: kit_muduo::Noncopyable, public InteractionSink
+/**
+ * @brief 协议交互 实时推送订阅
+ *
+ */
+class InteractionInstantSink: kit_muduo::Noncopyable, public InteractionSink
 {
 public:
     using PjId = int64_t;
     using PcId = int64_t; 
 
-    ProtocolInteractionHub();
-    ~ProtocolInteractionHub() override = default;
+    InteractionInstantSink();
+    ~InteractionInstantSink() override = default;
 
     void publish(InteractionRecord record) override;
 
@@ -118,7 +129,48 @@ private:
 
 };
 
+/**
+ * @brief 原始 Observation 历史接纳器；与展示 Record 的 InteractionSink 独立。
+ */
+struct HistoryCaptureSinkConfig
+{
+    size_t queue_max_records{InteractionHistoryLimits::kQueueMaxRecords};
+    uint64_t queue_max_bytes{InteractionHistoryLimits::kQueueMaxBytes};
+    int64_t stop_drain_timeout_ms{3000};
+};
 
+class HistoryCaptureSink final: kit_muduo::Noncopyable
+{
+public:
+    using PersistHandler = std::function<HistoryWriteResult(HistoryInteraction&&)>;
+    using DropHandler = std::function<HistoryResult<void>(const HistoryDropBatch&)>;
+    HistoryCaptureSink(HistoryCaptureSinkConfig config, PersistHandler persist, DropHandler drop);
+    ~HistoryCaptureSink();
+    void start();
+    void publish(const ProtocolInteractionObservation& observation) noexcept;
+    void registerSession(HistoryRuntimeBinding binding);
+    int64_t openAdmission(const HistorySessionId& id);
+    int64_t closeAdmission(const HistorySessionId& id);
+    HistoryResult<void> drainSession(const HistorySessionId& id,
+        std::chrono::steady_clock::time_point deadline);
+    void unregisterRuntime(int64_t project_id, uint64_t runtime_generation);
+    HistoryResult<void> stop();
+    bool isDraining(const HistorySessionId& id) const;
+    size_t queuedRecords() const;
+    uint64_t queuedBytes() const;
+    uint64_t droppedRecords() const;
+    uint64_t unreportedDrops() const;
+    HistoryCaptureStats statistics() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
-}
+/// @brief worker 线程中的纯领域转换；不访问 Service、数据库或对象存储。
+HistoryResult<HistoryInteraction> BuildHistoryInteraction(
+    const ProtocolInteractionObservation& observation, const HistoryRuntimeBinding& binding);
+/// @brief 两条接入队列共同使用的实际保留内存估计，饱和返回 UINT64_MAX。
+uint64_t RetainedObservationBytes(const ProtocolInteractionObservation& observation) noexcept;
+
+} // namespace kit_domain
 #endif //__KIT_PROTOCOL_INTERACTION_HUB_H__

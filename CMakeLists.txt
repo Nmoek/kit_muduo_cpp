@@ -54,6 +54,7 @@ option(MUDUO_TEST.LOG_LIFECYCLE "build test_log_lifecycle" OFF)
 option(MUDUO_TEST.LOG_IO_FAULTS "build test_log_io_faults" OFF)
 option(MUDUO_TEST.CONFIG "build test_config" OFF)
 option(MUDUO_TEST.COMPRESSION "build test_compression" OFF)
+option(MUDUO_TEST.TAR "build libarchive tar writer tests" OFF)
 
 option(MUDUO_TEST.TCP_SERVER "build test_tcp_server" OFF)
 option(MUDUO_TEST.HTTP_MESSAGE "build test_http_message" OFF)
@@ -95,6 +96,11 @@ option(WORK_TEST.RUNTIME_RESULT "build test_runtime_result" OFF)
 option(WORK_TEST.PROTOCOL_RUNTIME_KEY "build test_protocol_runtime_key" OFF)
 option(WORK_TEST.PROTOCOL_CONFIG_PIPELINE "build test_protocol_config_pipeline" OFF)
 option(WORK_TEST.PROTOCOL_BODY_PIPELINE "build test_protocol_body_pipeline" OFF)
+option(WORK_TEST.HISTORY_FOUNDATION "build history foundation tests" OFF)
+option(WORK_TEST.HISTORY_STORAGE "build local history object storage tests" OFF)
+option(WORK_TEST.HISTORY_DAO "build history migration and DAO tests" OFF)
+option(WORK_TEST.HISTORY_REPOSITORY "build history repository and export tests" OFF)
+option(WORK_TEST.HISTORY_CAPTURE "build history observation queue tests" OFF)
 option(WORK_TEST.PROTOCOL_INTERACTION "build test_protocol_interaction" OFF)
 option(WORK_TEST.RUNTIME "build test_runtime" OFF)
 option(WORK_TEST.PROJECT_RUNTIME_MANAGER "build test_project_runtime_manager" OFF)
@@ -154,6 +160,7 @@ list(APPEND CMAKE_PREFIX_PATH "${PROJECT_SOURCE_DIR}/pkg")
 find_package(GTest REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
 find_package(ZLIB REQUIRED)
+find_package(LibArchive REQUIRED)
 
 if(MUDUO_BENCH.LOG)
     find_package(benchmark CONFIG REQUIRED)
@@ -227,6 +234,9 @@ set(BASE_SRC
     src/base/util.cpp
     src/base/time_stamp.cpp
     src/base/bytes_codec.cpp
+    src/base/sha256.cpp
+    src/base/shared_bytes.cpp
+    src/base/tar_writer.cpp
 
     src/base/thread.cpp
     src/base/thread_pool.cpp
@@ -248,6 +258,7 @@ set(NET_HTTP_SRC
     src/net/http/http_request.cpp
     src/net/http/http_context.cpp
     src/net/http/http_response.cpp
+    src/net/http/http_response_sender.cpp
     src/net/http/http_server.cpp
     src/net/http/http_custom_parser.cpp
     src/net/http/http_llhttp_parser.cpp
@@ -308,6 +319,10 @@ set(MUDUO_SRC
 set(WORK_DAO_SRC
     src/work/repository/dao/init.cpp
     src/work/repository/dao/sqlite_orm_pool.cpp
+    src/work/repository/dao/object_storage.cpp
+    src/work/repository/dao/local_object_storage.cpp
+    src/work/repository/dao/history/history_migration.cpp
+    src/work/repository/dao/history/sqlite_history_dao.cpp
 
     src/work/repository/dao/dao_project.cpp
     src/work/repository/dao/dao_protocol.cpp
@@ -318,6 +333,8 @@ set(WORK_DAO_SRC
 
 set(WORK_REPO_SRC
     src/work/repository/repo_project.cpp
+    src/work/repository/history_repository.cpp
+    src/work/repository/history_export.cpp
     src/work/repository/repo_protocol.cpp
     src/work/repository/repo_session.cpp
     src/work/repository/repo_user.cpp
@@ -326,6 +343,7 @@ set(WORK_REPO_SRC
 
 set(WORK_SVC_SRC
     src/work/service/svc_project.cpp
+    src/work/service/history_service.cpp
     src/work/service/svc_protocol.cpp
     src/work/service/password_hasher.cpp
     src/work/service/svc_auth.cpp
@@ -334,6 +352,8 @@ set(WORK_SVC_SRC
 
 set(WORK_DOMAIN_SRC
     src/work/domain/type.cpp
+    src/work/domain/history/history.cpp
+    src/work/domain/history/history_capture_sink.cpp
     src/work/domain/protocol_runtime_key.cpp
     src/work/domain/user.cpp
     src/work/domain/runtime_result.cpp
@@ -372,6 +392,8 @@ set(WORK_RUNTIME_SRC
 
 set(WORK_WEB_SRC
     src/work/web/web_test.cpp
+    src/work/web/web_history.cpp
+    src/work/web/history_vo.cpp
     src/work/web/web_project.cpp
     src/work/web/web_protocol.cpp
     src/work/web/web_auth.cpp
@@ -387,6 +409,7 @@ set(WORK_WEB_SRC
 set(IOC_SRC
     src/ioc/web.cpp
     src/ioc/log.cpp
+    src/ioc/history.cpp
     src/ioc/interaction.cpp
 )
 
@@ -426,6 +449,7 @@ set(KIT_MUDUO_LIBS
     simdutf
     yaml-cpp
     ${KIT_ZSTD_LIBS}
+    LibArchive::LibArchive
 )
 
 add_library(kit_muduo SHARED ${MUDUO_SRC})
@@ -530,6 +554,27 @@ function(add_work_domain_test test_option target_name)
     endif()
 endfunction()
 
+# 历史基础测试不依赖尚未装配的 Web/runtime，单独验证契约与字节流。
+add_kit_test(WORK_TEST WORK_TEST.HISTORY_FOUNDATION test_history_foundation
+    tests/work/domain/test_history_foundation.cpp
+    src/work/domain/history/history.cpp
+    src/work/repository/dao/object_storage.cpp)
+add_kit_test(WORK_TEST WORK_TEST.HISTORY_STORAGE test_history_storage
+    tests/work/repository/test_history_storage.cpp
+    src/work/repository/dao/object_storage.cpp
+    src/work/repository/dao/local_object_storage.cpp)
+add_kit_test(WORK_TEST WORK_TEST.HISTORY_DAO test_history_dao
+    tests/work/repository/test_history_dao.cpp
+    src/work/repository/dao/history/history_migration.cpp
+    src/work/repository/dao/history/sqlite_history_dao.cpp
+    src/work/repository/dao/sqlite_orm_pool.cpp
+    src/work/repository/dao/init.cpp)
+add_kit_test(WORK_TEST WORK_TEST.HISTORY_CAPTURE test_history_capture
+    tests/work/domain/test_history_capture.cpp
+    src/work/domain/history/history.cpp
+    src/work/domain/history/history_capture_sink.cpp
+    src/work/domain/type.cpp)
+
 # time_stamp  时间戳测试 test_time_stamp
 add_kit_test(MUDUO_TEST MUDUO_TEST.TIME_STAMP test_time_stamp tests/test_time_stamp.cpp)
 
@@ -594,10 +639,11 @@ add_kit_test(MUDUO_TEST MUDUO_TEST.CONFIG test_config
 # 压缩模块测试 test_compression
 add_kit_test(MUDUO_TEST MUDUO_TEST.COMPRESSION test_compression
     tests/test_compression.cpp)
+add_kit_test(MUDUO_TEST MUDUO_TEST.TAR test_tar_writer tests/test_tar_writer.cpp)
 
 # 当前日志 backend 工厂读取应用配置；专项测试复用真实入口，配置单测已有自己的实现。
 # OBJECT 保证 GetAppConfigVars 定义进入可执行文件，并只编译一次。
-foreach(_log_test test_log test_log_full_recompress test_log_task_executor test_log_mmap test_log_lifecycle test_log_io_faults test_compression test_thread)
+foreach(_log_test test_log test_log_full_recompress test_log_task_executor test_log_mmap test_log_lifecycle test_log_io_faults test_compression test_thread test_history_foundation test_history_storage test_history_dao test_history_capture test_tar_writer)
     if(TARGET ${_log_test})
         if(NOT TARGET kit_log_test_config)
             add_library(kit_log_test_config OBJECT src/app_config.cpp tests/log_test_config.cpp)
@@ -612,7 +658,14 @@ endforeach()
 add_kit_test(MUDUO_TEST MUDUO_TEST.TCP_SERVER test_tcp_server tests/test_tcp_server.cpp)
 
 # HTTP request/response 报文模型与解析测试
-add_kit_test(MUDUO_TEST MUDUO_TEST.HTTP_MESSAGE test_http_message tests/http/test_http_message.cpp)
+add_kit_test(MUDUO_TEST MUDUO_TEST.HTTP_MESSAGE test_http_message tests/http/test_http_message.cpp tests/http/test_http_wire.cpp)
+if(TARGET test_http_message)
+    if(NOT TARGET kit_log_test_config)
+        add_library(kit_log_test_config OBJECT src/app_config.cpp tests/log_test_config.cpp)
+        target_compile_definitions(kit_log_test_config PRIVATE ${DEF})
+    endif()
+    target_link_libraries(test_http_message PRIVATE kit_log_test_config)
+endif()
 
 # HttpContext body bind facade 测试
 add_kit_test(MUDUO_TEST MUDUO_TEST.HTTP_CONTEXT test_http_context tests/http/test_http_context.cpp)
@@ -660,6 +713,13 @@ add_kit_test(MUDUO_TEST MUDUO_TEST.HTTP_CONTENT_CODEC test_http_content_codec te
 
 # test_multiform multipart/form-data 解析器测试
 add_kit_test(MUDUO_TEST MUDUO_TEST.MULTIFORM test_multiform tests/http/test_multiform.cpp)
+if(TARGET test_multiform)
+    if(NOT TARGET kit_log_test_config)
+        add_library(kit_log_test_config OBJECT src/app_config.cpp tests/log_test_config.cpp)
+        target_compile_definitions(kit_log_test_config PRIVATE ${DEF})
+    endif()
+    target_link_libraries(test_multiform PRIVATE kit_log_test_config)
+endif()
 
 
 # test_websocket_util websocket辅助工具测试
@@ -739,7 +799,9 @@ add_kit_test(WORK_TEST WORK_TEST.PROTOCOL_INTERACTION test_protocol_interaction
     src/work/domain/protocol_interaction.cpp
     src/work/domain/protocol_interaction_observation.cpp
     src/work/domain/protocol_interaction_hub.cpp
-    src/work/domain/protocol_interaction_publisher.cpp)
+    src/work/domain/protocol_interaction_publisher.cpp
+    src/work/domain/history/history.cpp
+    src/work/domain/history/history_capture_sink.cpp)
 
 # 自定义tcp字段测试 test_custom_tcp_field
 add_work_test(WORK_TEST.CUSTOM_TCP_FIELD test_custom_tcp_field tests/work/domain/test_custom_tcp_field.cpp)
@@ -752,6 +814,8 @@ add_work_test(WORK_TEST.CUSTOM_TCP_PATTERN test_custom_pattern tests/work/domain
 
 # 运行态测试 test_runtime
 add_work_test(WORK_TEST.RUNTIME test_runtime tests/work/domain/test_runtime.cpp)
+
+add_work_test(WORK_TEST.HISTORY_REPOSITORY test_history_repository tests/work/repository/test_history_repository.cpp)
 
 # 项目运行态管理器测试 test_project_runtime_manager
 add_work_domain_test(WORK_TEST.HTTPS_SERVER test_https_server tests/work/domain/test_https_server.cpp)
@@ -780,7 +844,7 @@ target_link_libraries(kit_protocol_test_platform PRIVATE kit_muduo kit_work)
 # OBJECT 保证定义进入测试可执行文件；不改动生产库的分层。
 foreach(_network_test test_tcp_server test_http_server test_project_server_factory test_https_server
         test_project_runtime_manager test_web_protocol_interaction test_protocol_config_pipeline
-        test_protocol_body_pipeline)
+        test_protocol_body_pipeline test_runtime test_custom_project_server test_protocol_interaction test_history_repository)
     if(TARGET ${_network_test})
         if(NOT TARGET kit_network_test_config)
             add_library(kit_network_test_config OBJECT src/app_config.cpp)
@@ -789,6 +853,9 @@ foreach(_network_test test_tcp_server test_http_server test_project_server_facto
         target_link_libraries(${_network_test} PRIVATE kit_network_test_config)
     endif()
 endforeach()
+if(TARGET test_project_runtime_manager)
+    target_sources(test_project_runtime_manager PRIVATE tests/log_test_config.cpp)
+endif()
 redefine_file_macro(kit_protocol_test_platform)   #重定义 __FILE__
 target_compile_definitions(kit_protocol_test_platform PRIVATE ${DEF})
 

@@ -74,6 +74,9 @@ public:
 
     SqliteOrmType& db() const { return *db_; }
 
+    /// @brief 原生连接仅在当前租约存活期间有效；调用方不得关闭或跨租约保存。
+    sqlite3* nativeHandle() const noexcept;
+
     SqliteOrmType& operator*() const noexcept { return *db_; }
     const SqliteOrmType *operator->() const { return db_; }
 
@@ -166,6 +169,7 @@ private:
     struct Slot
     {
         std::unique_ptr<SqliteOrmType> db;
+        sqlite3* native{nullptr};
         std::atomic_uint64_t token{0};
     };
     SqliteOrmPoolConfig config_;

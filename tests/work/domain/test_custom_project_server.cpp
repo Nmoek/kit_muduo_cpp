@@ -132,7 +132,7 @@ struct CustomTcpInteractionPipeline
     CustomTcpInteractionPipeline(int64_t project_id,
                                  int64_t protocol_id,
                                  bool include_project_notice = true)
-        : hub(std::make_shared<ProtocolInteractionHub>())
+        : hub(std::make_shared<InteractionInstantSink>())
         , collector(std::make_shared<CustomTcpInteractionCollector>())
         , publisher(
             std::vector<std::shared_ptr<InteractionSink>>{
@@ -203,7 +203,7 @@ struct CustomTcpInteractionPipeline
         };
     }
 
-    std::shared_ptr<ProtocolInteractionHub> hub;
+    std::shared_ptr<InteractionInstantSink> hub;
     std::shared_ptr<CustomTcpInteractionCollector> collector;
     ProtocolInteractionPublisher publisher;
     SubscribeWithCatchUpResult subscription;
@@ -1098,7 +1098,8 @@ TEST_F(CustomTcpServerSuite, buffer_partial_body_keeps_parser_state)
     EXPECT_TRUE(context->parseRequest(buf, now).ok());
     EXPECT_EQ(context->state(), CustomTcpContext::kExpectBody);
     EXPECT_FALSE(context->gotAll());
-    EXPECT_TRUE(BodyString(context->request()).empty());
+    EXPECT_EQ(BodyString(context->request()), expect_body.substr(0, first_body_len));
+    EXPECT_EQ(buf.readableBytes(), 0U);
 
     // 第3段: 补齐剩余 body, 这时应该完整解析成功。
     buf.append(body_part2.data(), body_part2.size());
@@ -1613,4 +1614,50 @@ TEST_F(CustomTcpServerSuite, DISABLED_ClientSend)
         usleep(100);
     }
 
+}
+
+
+/*
+测试思路：同一 Buffer 包含完整 A 和半条 B，冻结的 wire 只属于 A，剩余字节供新 context 使用。
+示例：header+JSON 的 A 后拼 B 前 10 字节；A capture 逐字节等于输入 A，B 补齐后独立完成。
+*/
+TEST_F(CustomTcpServerSuite, WireCaptureStopsExactlyAtFrameBoundaryAndKeepsFirstReceiveTime)
+{
+    auto server=server_start(MakeBodyLengthProject(9501));
+    ASSERT_NE(AddTcpRuntimeProtocol(server,MakeBodyLengthProtocol(4101,9501,"H0100",{},{})),nullptr);
+    std::vector<char> frame; ReqBuilderHelper1(frame,nljson{{"data","frame"}});
+    Buffer input; input.append(frame.data(),frame.size()); input.append(frame.data(),10);
+    CustomTcpContext first(server.get());
+    ASSERT_TRUE(first.parseRequest(input,TimeStamp(100)).ok()); ASSERT_TRUE(first.gotAll());
+    EXPECT_EQ(input.readableBytes(),10U);
+    const auto bytes=first.takeWireCapture();
+    EXPECT_EQ(std::vector<uint8_t>(bytes->data(),bytes->data()+bytes->size()),std::vector<uint8_t>(frame.begin(),frame.end()));
+    CustomTcpContext second(server.get());
+    ASSERT_TRUE(second.parseRequest(input,TimeStamp(200)).ok()); EXPECT_FALSE(second.gotAll());
+    input.append(frame.data()+10,frame.size()-10);
+    ASSERT_TRUE(second.parseRequest(input,TimeStamp(300)).ok()); ASSERT_TRUE(second.gotAll());
+    EXPECT_EQ(second.request()->recordTime().millSeconds(),200);
+    const auto second_bytes=second.takeWireCapture();
+    EXPECT_EQ(std::vector<uint8_t>(second_bytes->data(),second_bytes->data()+second_bytes->size()),std::vector<uint8_t>(frame.begin(),frame.end()));
+    EXPECT_EQ(input.readableBytes(),0U);
+}
+
+/*
+测试思路：头部声明的 frame 长度超过 wire 上限时，在等待/分配 body 前明确拒绝。
+示例：UINT64 body_length=2^63，只输入 14 字节 header，立即返回 wire_over_limit，body 为空。
+*/
+TEST_F(CustomTcpServerSuite, DeclaredOversizedFrameIsRejectedBeforeBodyAllocation)
+{
+    const std::string pattern=R"({"version":2,"header_bytes":14,"default_order":"big","length_policy":"body_length","fields":[
+      {"name":"magic","byte_pos":0,"byte_len":4,"type":"UINT32","role":"start_magic","match":"H23232323"},
+      {"name":"func","byte_pos":4,"byte_len":2,"type":"UINT16","role":"function_code"},
+      {"name":"size","byte_pos":6,"byte_len":8,"type":"UINT64","role":"body_length"}]})";
+    auto lease=loop_pool_.acquire(9502); ASSERT_TRUE(lease.ok());
+    auto server=std::make_shared<CustomTcpProjectServer>(9502,std::vector<char>(pattern.begin(),pattern.end()),lease.val,InetAddress(0,"127.0.0.1"));
+    const std::vector<uint8_t> header{'#','#','#','#',1,0,0x80,0,0,0,0,0,0,0};
+    Buffer input; input.append(reinterpret_cast<const char*>(header.data()),header.size());
+    CustomTcpContext context(server.get()); const auto result=context.parseRequest(input,TimeStamp(100));
+    EXPECT_FALSE(result.ok()); EXPECT_TRUE(context.wireOverLimit()); EXPECT_FALSE(context.gotAll());
+    EXPECT_TRUE(context.request()->bodyData().empty());
+    const auto bytes=context.takeWireCapture(); EXPECT_LE(bytes->size(),context.limits().max_error_capture_bytes);
 }

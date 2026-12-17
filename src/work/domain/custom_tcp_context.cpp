@@ -26,7 +26,7 @@ inline CustomTcpProjectServer *CheckServerNull(CustomTcpProjectServer *server)
 {
     if(!server)
     {
-        std::invalid_argument("custom tcp context construct failed: server null!");
+        throw std::invalid_argument("custom tcp context construct failed: server null!");
     }
     return server;
 }
@@ -68,111 +68,79 @@ inline static void ShowField(const FieldValue& field_value)
 
 CustomTcpParseResult CustomTcpContext::parseRequest(kit_muduo::Buffer &buf, kit_muduo::TimeStamp receiveTime)
 {
-    // 这里只是查看 TcpConnect上的缓冲区数据 并没有进行读取操作
-    const auto& tmp =  buf.lookAllAsData();
-    const std::vector<uint8_t> complete_data(tmp.begin(), tmp.end());
-
-    auto pattern = server_->GetPatternInfo();
-
+    if(!receive_started_ && buf.readableBytes() > 0)
+    {
+        receive_started_ = true;
+        receive_started_monotonic_ms_ = kit_muduo::TimeStamp::MonotonicNowMs();
+        request_->setRecordTime(receiveTime);
+    }
+    const auto fail = [&](CustomTcpParseStatus status, const char* message) {
+        const uint64_t known_bytes = wire_capture_.size() + buf.readableBytes();
+        if(wire_capture_.size() > limits_.max_error_capture_bytes)
+        { wire_capture_.resize(limits_.max_error_capture_bytes); }
+        const size_t sample = std::min(buf.readableBytes(),
+            limits_.max_error_capture_bytes - wire_capture_.size());
+        wire_capture_.insert(wire_capture_.end(), buf.peek(), buf.peek() + sample);
+        raw_capture_ = wire_capture_;
+        wire_truncated_ = known_bytes > wire_capture_.size();
+        result_.status = status; result_.message = message;
+        return result_;
+    };
+    const auto pattern = server_->GetPatternInfo();
+    if(!pattern) { return fail(CustomTcpParseStatus::kInternalError, "missing TCP pattern"); }
     while(state_ != kGotAll)
     {
-        if(kExpectHeader == state_)
+        if(state_ == kExpectHeader)
         {
-
-            // 1. 头部字段全解析
-            auto parse_result = pattern->parseHeader(complete_data);
-            if(!parse_result.ok())
+            const size_t header_size = pattern->spec().header_bytes;
+            if(header_size > limits_.max_wire_capture_bytes)
             {
-                if(CustomTcpPattern::ParseHeaderResult::kNonMinLength == parse_result.status)
-                {
-                    CUSTOM_F_INFO("tcp data is not complete: %ld \n", complete_data.size());
-                    return CustomTcpParseResult{
-                        .status = CustomTcpParseStatus::kOk,
-                        .message = "need more data",
-                    };
-                }
-                else
-                {
-                    CUSTOM_F_INFO("tcp data parse error: %d \n", parse_result.status);
-                    return CustomTcpParseResult{
-                        .status = CustomTcpParseStatus::kParseError,
-                        .message = "parse error",
-                    };
-                }
-
+                wire_over_limit_ = true;
+                return fail(CustomTcpParseStatus::kParseError, "TCP frame exceeds wire limit");
             }
-
-            const auto& cb = server_->findCBByFuncCode(parse_result.function_code);
-            if(nullptr == cb)
+            const size_t available = std::min(buf.readableBytes(), header_size);
+            const std::vector<uint8_t> header(buf.peek(), buf.peek() + available);
+            auto parsed = pattern->parseHeader(header);
+            if(!parsed.ok())
             {
-                CUSTOM_F_ERROR("func code not found! %s \n", parse_result.function_code.c_str());
-                return CustomTcpParseResult{
-                    .status = CustomTcpParseStatus::kFuncCodeNotFound,
-                    .message = "func code not found",
-                };
+                if(parsed.status == CustomTcpPattern::ParseHeaderResult::kNonMinLength)
+                { return result_; }
+                return fail(CustomTcpParseStatus::kParseError, "parse error");
             }
-            request_->setFunctionCodeHex(parse_result.function_code);
-            // 待执行业务函数回调
-            result_.cb = std::move(cb);
-
-            // 2. 字段赋值
-            for(auto &field_value : parse_result.fields_value)
+            if(parsed.remain_body_bytes > limits_.max_wire_capture_bytes - header_size)
             {
-                // DEBUG 调试信息打印
-                ShowField(field_value);
-                request_->addField(field_value);
+                wire_over_limit_ = true;
+                return fail(CustomTcpParseStatus::kParseError, "TCP frame exceeds wire limit");
             }
-
-            // 3.根据每种格式不同进行长度信息收取
-            // 长度信息可能是没有的
-            remain_bytes_len_ = parse_result.remain_body_bytes;
-
-            CUSTOM_DEBUG() << "remain_bytes_len_: " << remain_bytes_len_ << std::endl;
-
-            // 头解析没有出错 将当前所有字段的长度减去
-            buf.reset(pattern->spec().header_bytes);
-            if(remain_bytes_len_ > 0)
-            {
-                state_ = TcpParseState::kExpectBody;
-            }
-            else  // 说明是不带body的类型
-            {
-                request_->setRecordTime(receiveTime);
-                remain_bytes_len_ = 0;
-                state_ = TcpParseState::kGotAll;
-            }
+            const auto callback = server_->findCBByFuncCode(parsed.function_code);
+            if(!callback) { return fail(CustomTcpParseStatus::kFuncCodeNotFound, "func code not found"); }
+            request_->setFunctionCodeHex(parsed.function_code);
+            result_.cb = callback;
+            for(auto& field : parsed.fields_value) { request_->addField(field); }
+            remain_bytes_len_ = static_cast<int64_t>(parsed.remain_body_bytes);
+            wire_capture_.insert(wire_capture_.end(), buf.peek(), buf.peek() + header_size);
+            buf.reset(header_size);
+            state_ = remain_bytes_len_ > 0 ? kExpectBody : kGotAll;
         }
-        else if(TcpParseState::kExpectBody == state_)
+        else
         {
-            if(remain_bytes_len_ < 0)
-            {
-                CUSTOM_F_ERROR("remain_bytes_len invalid\n");
-                return CustomTcpParseResult{
-                    .status = CustomTcpParseStatus::kInternalError,
-                    .message = "body length invalid",
-                };
-            }
-
-            if(buf.readableBytes() < remain_bytes_len_)
-            {
-                CUSTOM_F_DEBUG("buffer data not enough! readableBytes[%ld]  < remain_bytes_len[%ld]\n", buf.readableBytes(), remain_bytes_len_);
-                return CustomTcpParseResult{
-                    .status = CustomTcpParseStatus::kOk,
-                    .message = "need more data",
-                };
-            }
-            // 注意: buffer里可能还有残余数据 不能全部清除 需要保留下来给下一个请求使用
-            request_->appendBodyData(buf.peek(), remain_bytes_len_);
-            // 减去剩余body长度
-            buf.reset(remain_bytes_len_);
-
-            request_->setRecordTime(receiveTime);
-            remain_bytes_len_ = 0;
-            state_ = TcpParseState::kGotAll;
+            const size_t take = std::min<uint64_t>(buf.readableBytes(), remain_bytes_len_);
+            request_->appendBodyData(buf.peek(), take);
+            wire_capture_.insert(wire_capture_.end(), buf.peek(), buf.peek() + take);
+            buf.reset(take);
+            remain_bytes_len_ -= take;
+            if(remain_bytes_len_ > 0) { return result_; }
+            state_ = kGotAll;
         }
     }
-
     return result_;
+}
+
+kit_muduo::SharedBytes::Ptr CustomTcpContext::takeWireCapture()
+{
+    auto bytes = kit_muduo::FreezeSharedBytes(std::move(wire_capture_));
+    wire_capture_.clear();
+    return bytes;
 }
 
 bool CustomTcpContext::parseResponse(const std::string &data, const CustomPatternInfo& parse_pattern_info, kit_muduo::TimeStamp receiveTime)
@@ -190,6 +158,10 @@ void CustomTcpContext::reset()
 {
     /*注意 buffer不能清*/
     state_ = kExpectHeader;
+    remain_bytes_len_ = 0;
+    wire_capture_.clear(); raw_capture_.clear();
+    wire_over_limit_ = false; wire_truncated_ = false;
+    receive_started_ = false; receive_started_monotonic_ms_ = 0;
     request_.reset();
     response_.reset();
     result_ = CustomTcpParseResult{};

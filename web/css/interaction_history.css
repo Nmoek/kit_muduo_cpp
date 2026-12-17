@@ -1,0 +1,22 @@
+/* 历史页复用全局配色，所有新增规则限于历史组件。 */
+.history-page { min-width: 0; }
+.history-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 16px 0; }
+.history-toolbar label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+.history-toolbar input, .history-toolbar select, .history-page button, .history-detail button { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: white; }
+.history-page button, .history-detail button { cursor: pointer; }
+.history-page button:disabled { cursor: default; opacity: .5; }
+.history-page .history-primary { background: #b45309; border-color: #b45309; color: white; font-weight: 600; }
+.history-sessions { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+.history-page .history-session-card { display: grid; text-align: left; gap: 6px; padding: 16px; border: 1px solid #cbd5e1; min-width: 290px; }
+.history-page .history-session-card[aria-pressed="true"] { border-color: #2563eb; background: #eff6ff; }
+.history-session-card progress { width: 100%; }
+.history-gap, #history-overwrite, #history-error { padding: 10px; border-radius: 6px; background: #fff7ed; color: #9a3412; }
+.history-table-scroll { overflow-x: auto; }
+.history-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.history-table th, .history-table td { padding: 12px 8px; text-align: left; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+.history-table small { display: block; word-break: break-all; margin-top: 4px; color: #64748b; }
+.history-job { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #e2e8f0; padding: 12px 0; }
+.history-detail { width: min(960px, 90vw); max-height: 85vh; border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px; }
+.history-detail::backdrop { background: #0f172a88; }
+.history-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
+.history-detail img { max-width: 100%; max-height: 50vh; }

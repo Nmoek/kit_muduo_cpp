@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>协议交互历史</title>
+    <link rel="stylesheet" href="../css/main.css">
+    <link rel="stylesheet" href="../css/interaction_history.css">
+</head>
+<body>
+<div class="admin-container">
+    <aside class="sidebar"><h2>协议测试平台</h2><nav><ul>
+        <li><a href="main.html">协议测试</a></li><li><a href="interaction_history.html" class="active">交互历史</a></li>
+        <li data-admin-users-nav hidden><a href="admin_users.html">用户管理</a></li>
+    </ul></nav></aside>
+    <main class="content history-page">
+        <div class="service-manager-header"><div class="page-title-block"><h2>协议交互历史</h2><p>录制数据为滚动暂存，请及时导出需要保留的归档。</p></div></div>
+        <p id="history-error" role="alert" hidden></p>
+        <form id="history-project-form" class="history-toolbar">
+            <label>测试服务 ID <input id="history-project-id" type="number" min="1" required></label>
+            <button>查询会话</button><button id="history-more-sessions" type="button" hidden>更多会话</button>
+        </form>
+        <div id="history-sessions" class="history-sessions" aria-label="录制会话"></div>
+        <section id="history-session" hidden>
+            <h3 id="history-session-title"></h3><div id="history-session-usage"></div>
+            <div class="history-toolbar">
+                <button id="history-pause" class="history-primary">暂停录制</button><button id="history-resume">恢复录制</button>
+                <button id="history-seal">结束录制</button><button id="history-delete">删除会话</button>
+                <button id="history-force-delete" hidden>管理员封存并删除</button>
+            </div>
+            <p id="history-overwrite" role="status"></p><div id="history-gaps" aria-label="录制不连续提示"></div>
+            <form id="history-filter" class="history-toolbar">
+                <label>开始时间 <input name="received_from_ms" type="datetime-local" step="1"></label>
+                <label>结束时间 <input name="received_to_ms" type="datetime-local" step="1"></label>
+                <label>协议 ID <input name="protocol_id" type="number" min="1"></label>
+                <label>结果 <select name="result"><option value="">全部</option><option>matched</option><option>request_mismatch</option><option>protocol_not_found</option><option>parse_error</option><option>serialize_error</option><option>route_not_found</option><option>method_not_allowed</option><option>internal_error</option></select></label>
+                <label>范围 <select name="scope"><option value="">全部</option><option value="project">项目</option><option value="protocol">协议</option></select></label>
+                <label>对端 IP <input name="peer_ip"></label><button>应用筛选</button>
+            </form>
+            <div class="history-toolbar"><button id="history-select-page">选择当前页</button><button id="history-export-selected">导出所选记录</button><button id="history-export-filter">导出筛选全部</button><span id="history-export-hint"></span></div>
+            <div class="history-table-scroll"><table class="history-table"><thead><tr><th>选择</th><th>时间 / UUID</th><th>协议 / 范围</th><th>结果 / 耗时</th><th>对端</th><th>请求 / 响应大小</th><th>详情</th></tr></thead><tbody id="history-records"></tbody></table></div>
+            <button id="history-more-records" hidden>下一页</button>
+        </section>
+        <section><h3>导出任务</h3><button id="history-refresh-jobs">刷新任务</button><div id="history-jobs"></div></section>
+    </main>
+</div>
+<dialog id="history-detail" class="history-detail"><button id="history-detail-close">关闭详情</button><h3>记录详情</h3><pre id="history-detail-meta"></pre><div id="history-detail-content" class="history-toolbar"></div><pre id="history-preview"></pre><img id="history-preview-image" alt="历史图片预览" hidden></dialog>
+<script src="../js/namespace.js"></script><script src="../js/config.js"></script><script src="../js/constants.js"></script><script src="../js/utils.js"></script><script src="../js/mock_data.js"></script><script src="../js/api.js"></script><script src="../js/history_notifications.js"></script><script src="../js/auth.js"></script><script src="../js/interaction_history.js"></script>
+</body></html>

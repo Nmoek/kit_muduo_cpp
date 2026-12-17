@@ -104,6 +104,59 @@ void TcpConnection::send(const std::vector<uint8_t>& buf)
     }
 }
 
+void TcpConnection::send(const void* data, size_t len)
+{
+    if(kConnected != _state)
+    {
+        TCP_F_INFO("fd[%d][%s] has closed! \n", fd(), _peerAddr.toIpPort().c_str());
+        return;
+    }
+
+    if(_subLoop->isInLoopThread())
+    {
+        sendInLoop(data, len);
+        return;
+    }
+
+    TCP_F_DEBUG("TcpConnection::send queue fd[%d][%s] \n", fd(), _peerAddr.toIpPort().c_str());
+
+    // 跨线程时 data 的生命周期由调用方决定，必须在投递前拷贝
+    const uint8_t* begin = static_cast<const uint8_t*>(data);
+    _subLoop->queueInLoop([msg = std::vector<uint8_t>(begin, begin + len), this_ptr = shared_from_this()](){
+        this_ptr->sendInLoop(msg.data(), msg.size());
+    });
+}
+
+void TcpConnection::forceClose()
+{
+    auto self=shared_from_this();
+    _subLoop->runInLoop([self] { self->handleClose(); });
+}
+void TcpConnection::stopRead()
+{
+    auto self=shared_from_this();
+    _subLoop->runInLoop([self] {
+        self->_reading=false;
+        if(self->_channel->isReading()) { self->_channel->disableReading(); }
+    });
+}
+void TcpConnection::startRead()
+{
+    auto self=shared_from_this();
+    _subLoop->runInLoop([self] {
+        if(!self->connected()) { return; }
+        self->_reading=true;
+        if(!self->_channel->isReading()) { self->_channel->enableReading(); }
+        if(self->_inputBuffer.readableBytes())
+        {
+            self->_subLoop->queueInLoop([self] {
+                if(self->connected() && self->_reading && self->_inputBuffer.readableBytes())
+                { self->notifyMessage(TimeStamp::Now()); }
+            });
+        }
+    });
+}
+
 void TcpConnection::shutdown()
 {
     if(kConnected == _state)

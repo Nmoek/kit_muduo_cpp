@@ -31,6 +31,7 @@ class ProjectHandler;
 class ProtocolHandler;
 class UserHandler;
 class ProtocolInteractionHandler;
+class InteractionHistoryHandler;
 }
 
 
@@ -50,7 +51,8 @@ std::shared_ptr<kit_muduo::http::HttpServer> InitWebServer(kit_muduo::EventLoop 
     kit_domain::ProtocolHandler *protocHdl,
     kit_domain::AuthHandler *authHdl,
     kit_domain::UserHandler *userHdl,
-    kit_domain::ProtocolInteractionHandler *interHdl);
+    kit_domain::ProtocolInteractionHandler *interHdl,
+    kit_domain::InteractionHistoryHandler *historyHdl = nullptr);
     
 } // namespace kit_app
 #endif

@@ -26,6 +26,8 @@
 #include <semaphore.h>
 #include <stdexcept>
 #include <unistd.h>
+#include <future>
+#include <chrono>
 
 using namespace kit_muduo;
 using namespace kit_muduo::http;
@@ -84,7 +86,11 @@ void Application::shutdown()
 {
     if(server_)
     {
-        server_->stop();
+        auto stopped=std::make_shared<std::promise<void>>();
+        auto future=stopped->get_future();
+        server_->stopAsync([stopped] { stopped->set_value(); });
+        if(future.wait_for(std::chrono::seconds(30))!=std::future_status::ready)
+        { APP_F_WARN("HTTP shutdown did not finish before deadline\n"); }
     }
 
     if(project_runtime_manager_)

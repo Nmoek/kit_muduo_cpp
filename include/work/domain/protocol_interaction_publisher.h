@@ -25,7 +25,8 @@ namespace kit_domain {
 
 struct ProtocolInteractionPublisherConfig
 {
-    size_t queue_capacity{4*1024};
+    size_t queue_capacity{512};
+    uint64_t queue_max_bytes{512ULL << 20};
     int64_t stop_drain_timeout_ms{2000}; // 单位 ms
     InteractionCaptureOptions capture_options{};
 };
@@ -44,6 +45,8 @@ public:
     const ProtocolInteractionPublisherConfig& config() const { return config_; }
 
     void publish(ProtocolInteractionObservation obs);
+    size_t queuedRecords() const;
+    uint64_t queuedBytes() const;
 
     // void addSink(std::shared_ptr<ProtocolInteractionSink> sink);
 
@@ -56,6 +59,7 @@ private:
     struct QueueObservation
     {
         ProtocolInteractionObservation obs;
+        uint64_t retained_bytes{0};
     };
 
     void workLoop();
@@ -64,7 +68,7 @@ private:
 
     void queueObsHandle(std::shared_ptr<QueueObservation>& queue_obs);
 
-    InteractionRecord buildRecord(const QueueObservation &queue_obs);
+    InteractionRecord buildRecord(QueueObservation &queue_obs);
 
     void publishRecord(InteractionRecord record);
 
@@ -84,10 +88,14 @@ private:
     kit_muduo::BoundedLockFreeQueue<std::shared_ptr<QueueObservation>> queue_;
     
     /// @brief 发布器内部工作线程
-    std::mutex worker_mtx_;
+    mutable std::mutex worker_mtx_;
+    std::mutex lifecycle_mtx_;
     std::condition_variable worker_cond_;
     std::unique_ptr<kit_muduo::Thread> worker_thread_;
     std::atomic_bool is_stopping_{false};
+    bool started_{false};
+    size_t outstanding_records_{0};
+    uint64_t outstanding_bytes_{0};
 
     std::atomic_uint64_t dropped_count_{0};
     std::atomic_uint64_t processed_count_{0};

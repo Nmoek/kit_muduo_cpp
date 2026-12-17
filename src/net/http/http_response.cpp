@@ -12,6 +12,7 @@
 
 #include <sstream>
 #include <iostream>
+#include <stdexcept>
 
 
 namespace kit_muduo::http {
@@ -77,11 +78,13 @@ void HttpResponse::setContentMeta(ContentMeta&& meta)
 
 void HttpResponse::setBodyData(const std::vector<char>& data)
 {
+    body_producer_.reset();
     body_data_.assign(data.begin(), data.end());
 }
 
 void HttpResponse::setBodyData(const std::string& data)
 {
+    body_producer_.reset();
     body_data_.assign(data.begin(), data.end());
 }
 
@@ -91,6 +94,7 @@ void HttpResponse::appendBodyData(const char* start, size_t len)
     {
         return;
     }
+    body_producer_.reset();
     body_data_.insert(body_data_.end(),
         reinterpret_cast<const uint8_t*>(start),
         reinterpret_cast<const uint8_t*>(start + len));
@@ -103,11 +107,13 @@ void HttpResponse::appendBodyData(const std::string& data)
 
 void HttpResponse::appendBodyData(const std::vector<char>& data)
 {
+    body_producer_.reset();
     body_data_.insert(body_data_.end(), data.begin(), data.end());
 }
 
 void HttpResponse::appendBodyData(const std::vector<uint8_t>& data)
 {
+    body_producer_.reset();
     body_data_.insert(body_data_.end(), data.begin(), data.end());
 }
 
@@ -132,6 +138,13 @@ void HttpResponse::setOctetStream(std::vector<uint8_t> data)
 {
     setBodyData(std::move(data));
     setContentMeta(MakeContentMeta(KnownMediaType::kApplicationOctetStream));
+}
+
+void HttpResponse::setBodyProducer(std::shared_ptr<HttpBodyProducer> producer)
+{
+    if(!producer) { throw std::invalid_argument("HTTP body producer cannot be null"); }
+    body_data_.clear(); body_data_.shrink_to_fit();
+    body_producer_=std::move(producer);
 }
 
 std::string HttpResponse::toHeaderString() const
@@ -179,7 +192,12 @@ std::string HttpResponse::toHeaderString() const
         SetOrReplaceHeader(headers, "Content-Type", content_type);
     }
 
-    SetOrReplaceHeader(headers, "Content-Length", std::to_string(body_data_.size()));
+    const auto code = state_code_.toInt();
+    EraseHeader(headers, "Transfer-Encoding");
+    if((code >= 100 && code < 200) || code == 204)
+    { EraseHeader(headers, "Content-Length"); }
+    else
+    { SetOrReplaceHeader(headers, "Content-Length", std::to_string(body_producer_ ? body_producer_->ContentLength() : body_data_.size())); }
 
     for(const auto &it : headers)
     {
@@ -194,14 +212,22 @@ std::string HttpResponse::toHeaderString() const
 
 std::vector<uint8_t> HttpResponse::toBytes() const
 {
-    const std::string& header = toHeaderString();
+    return serialize().wire_bytes;
+}
 
-    std::vector<uint8_t> out;
-    out.reserve(header.size() + body_data_.size());
-
-    out.insert(out.end(), header.begin(), header.end());
-    out.insert(out.end(), body_data_.begin(), body_data_.end());
-    return out;
+HttpSerializedResponse HttpResponse::serialize(bool head_response) const
+{
+    if(body_producer_) { throw std::logic_error("streaming HTTP body must be sent asynchronously"); }
+    const std::string header = toHeaderString();
+    HttpSerializedResponse result;
+    const auto code = state_code_.toInt();
+    const bool no_body = head_response || (code >= 100 && code < 200) || code == 204 || code == 304;
+    result.body_offset = header.size();
+    result.body_length = no_body ? 0 : body_data_.size();
+    result.wire_bytes.reserve(header.size() + result.body_length);
+    result.wire_bytes.insert(result.wire_bytes.end(), header.begin(), header.end());
+    if(!no_body) { result.wire_bytes.insert(result.wire_bytes.end(), body_data_.begin(), body_data_.end()); }
+    return result;
 }
 
 std::string HttpResponse::toString() const

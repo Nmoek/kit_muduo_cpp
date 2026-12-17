@@ -118,12 +118,14 @@ struct StateCode
         //3XX
         k301MovedPermanently = 301,
         k302MoveTemporarily = 302,
+        k304NotModified = 304,
         //4XX
         k400BadRequest = 400,
         k401Unauthorized = 401,
         k403Forbidden = 403,
         k404NotFound = 404,
         k405MethodNotAllowed = 405,
+        k409Conflict = 409,
         k413PayloadTooLarge = 413,
         k414URITooLong = 414,
         k431RequestHeaderFieldsTooLarge = 431,
@@ -132,6 +134,7 @@ struct StateCode
         //5XX
         k500InternalServerError = 500,
         k503ServiceUnavailable = 503,
+        k507InsufficientStorage = 507,
         kMax,
     };
 
@@ -162,7 +165,8 @@ struct StateCode
 
     std::string message() const
     {
-        return s_m_codeMessageMap[m_code];
+        const auto found=s_m_codeMessageMap.find(m_code);
+        return found==s_m_codeMessageMap.end() ? std::string() : found->second;
     }
 private:
     static std::unordered_map<int32_t, std::string> s_m_codeMessageMap;

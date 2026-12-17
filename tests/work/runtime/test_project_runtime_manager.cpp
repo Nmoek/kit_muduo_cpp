@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "base/time_stamp.h"
+#include "../../log_test_support.h"
 #include "domain/project.h"
 #include "domain/project_server.h"
 #include "domain/protocol.h"
@@ -29,6 +30,14 @@ using namespace kit_domain;
 using namespace testing;
 
 namespace {
+class RuntimeAppConfigEnvironment final: public ::testing::Environment
+{
+public:
+    void SetUp() override { log_test::InitializeAppConfig(); }
+};
+[[maybe_unused]] const auto* runtime_app_config_environment=
+    ::testing::AddGlobalTestEnvironment(new RuntimeAppConfigEnvironment());
+
 
 static Project MakeHttpProjectForStatus(int64_t project_id)
 {

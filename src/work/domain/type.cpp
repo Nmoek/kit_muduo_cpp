@@ -9,7 +9,57 @@
 #include "domain/type.h"
 #include "domain/protocol_interaction.h"
 
+using namespace kit_muduo::http;
+
 namespace kit_domain {
+
+InteractionPayloadKind ContentMetaToInteractionKind(const kit_muduo::http::ContentMeta& meta)
+{
+    if(IsJsonLikeContent(meta))
+    {
+        return InteractionPayloadKind::kJson;
+    }
+    if(IsXmlLikeContent(meta))
+    {
+        return InteractionPayloadKind::kXml;
+    }
+    if(IsTextLikeContent(meta))
+    {
+        return InteractionPayloadKind::kText;
+    }
+    if(meta.parsed_media_type.type == "image")
+    {
+        return InteractionPayloadKind::kImage;
+    }
+    if(meta.parsed_media_type.type == "audio")
+    {
+        return InteractionPayloadKind::kAudio;
+    }
+    if(meta.parsed_media_type.type == "video")
+    {
+        return InteractionPayloadKind::kVideo;
+    }
+    if(meta.media_type == "application/pdf")
+    {
+        return InteractionPayloadKind::kPdf;
+    }
+    if(meta.media_type == "multipart/form-data")
+    {
+        return InteractionPayloadKind::kMultiForm;
+    }
+    if(meta.media_type == "application/zip"
+        || meta.media_type == "application/x-zip-compressed"
+        || meta.media_type == "application/gzip"
+        || meta.media_type == "application/x-gzip"
+        || meta.media_type == "application/x-tar"
+        || meta.media_type == "application/x-7z-compressed"
+        || meta.media_type == "application/x-rar-compressed")
+    {
+        return InteractionPayloadKind::kArchive;
+    }
+    return InteractionPayloadKind::kUnknown;
+}
+
 
 
 

@@ -5021,3 +5021,9 @@ button.service-field.project-pattern {
         min-width: 430px;
     }
 }
+
+/* 历史通知的文本内容始终通过 DOM textContent 写入。 */
+.history-notification-panel { position: relative; font-size: 12px; max-width: 220px; }
+.history-notification-panel summary { cursor: pointer; padding: 8px; }
+.history-notification-panel [data-history-notices] { position: absolute; right: 0; top: 100%; z-index: 200; width: 350px; max-height: 360px; overflow: auto; padding: 12px; background: white; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 6px 20px #0f172a20; }
+.history-notification-panel [data-history-notices] a { display: block; margin-bottom: 8px; }

@@ -355,7 +355,7 @@ class ProtocolInteractionHandler
 public:
     ProtocolInteractionHandler(std::shared_ptr<ProtocolSvcInterface> svc, 
         std::shared_ptr<RuntimeControllerInterface> runtime_controller, 
-        std::shared_ptr<ProtocolInteractionHub> hub,
+        std::shared_ptr<InteractionInstantSink> hub,
         InteractionLiveConfig live_config = {});
     ~ProtocolInteractionHandler() = default;
 
@@ -471,7 +471,7 @@ private:
 private:
     std::shared_ptr<ProtocolSvcInterface> pc_svc_;
     std::shared_ptr<RuntimeControllerInterface> runtime_controller_;
-    std::shared_ptr<ProtocolInteractionHub> hub_;
+    std::shared_ptr<InteractionInstantSink> hub_;
     InteractionLiveConfig live_config_;
 
     std::mutex mtx_;

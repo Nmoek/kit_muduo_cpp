@@ -774,6 +774,46 @@
         },
     };
 
+    /** 历史接口复用现有认证和 JSON 错误处理，二进制仅返回服务端固定路由。 */
+    api.history = {
+        async request(path, options = {}) {
+            if (isMockMode()) {
+                if (typeof KitProxy.mocks.historyRequest === 'function') {
+                    return KitProxy.mocks.historyRequest(path, options);
+                }
+                // Mock 未启动录制时没有历史；写操作仍明确失败。
+                if ((!options.method || options.method === 'GET') && path.startsWith('/api/notifications/summary')) {
+                    return { sessions: [], events: [], last_event_id: 0, capacity: { used_bytes: 0, limit_bytes: 0, degraded: false } };
+                }
+                if ((!options.method || options.method === 'GET') && path.includes('/interaction-sessions?')) {
+                    return { sessions: [], next_cursor: null, content_delivery: 'proxy' };
+                }
+                if (path === '/api/interaction-export-jobs') return { jobs: [] };
+                throw new Error('模拟模式没有该历史数据，请连接后端录制');
+            }
+            return requestJson(path, options, '历史请求失败');
+        },
+        query(path, values = {}) {
+            const query = new URLSearchParams();
+            Object.entries(values).forEach(([key, value]) => {
+                if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+            });
+            return this.request(`${path}?${query}`);
+        },
+        command(path, body) {
+            return this.request(path, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+            });
+        },
+        /** 内容只经固定的 proxy 路由访问，拒绝来自元数据的任意 URL。 */
+        contentUrl(path) {
+            const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+            const allowed = new RegExp(`^/api/(?:interaction-history/records/${uuid}/(?:request|response)|interaction-payloads/${uuid}/content|interaction-export-jobs/${uuid}/download)$`);
+            if (!allowed.test(path)) throw new Error('无效的历史内容地址');
+            return apiUrl(path);
+        },
+    };
+
     KitProxy.api = api;
 
     if (!KitProxy.auth) {

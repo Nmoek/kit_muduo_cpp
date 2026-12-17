@@ -40,12 +40,16 @@ ProtocolInteractionPublisher::~ProtocolInteractionPublisher()
 
 void ProtocolInteractionPublisher::start()
 {
+    std::lock_guard<std::mutex> lifecycle(lifecycle_mtx_);
     if(is_stopping_.load(std::memory_order_acquire))
     {
         return;
     }
 
 
+    std::lock_guard<std::mutex> lock(worker_mtx_);
+    if(started_) { return; }
+    started_ = true;
     worker_thread_ = std::make_unique<Thread>([this](){
         workLoop();
     });
@@ -55,6 +59,7 @@ void ProtocolInteractionPublisher::start()
 
 void ProtocolInteractionPublisher::stop()
 {
+    std::lock_guard<std::mutex> lifecycle(lifecycle_mtx_);
     bool expect = false;
     if(!is_stopping_.compare_exchange_strong(expect, true, std::memory_order_acq_rel, std::memory_order_acq_rel))
     {
@@ -68,28 +73,45 @@ void ProtocolInteractionPublisher::stop()
     }
 }
 
+size_t ProtocolInteractionPublisher::queuedRecords() const
+{
+    std::lock_guard<std::mutex> lock(worker_mtx_);
+    return outstanding_records_;
+}
+uint64_t ProtocolInteractionPublisher::queuedBytes() const
+{
+    std::lock_guard<std::mutex> lock(worker_mtx_);
+    return outstanding_bytes_;
+}
+
 void ProtocolInteractionPublisher::publish(ProtocolInteractionObservation obs)
 {
-    if(is_stopping_)
-    {
-        PUBLISHER_F_ERROR("protocol interaction publisher stopping...\n");
-        return;
-    }
-
     auto queue_obs = std::make_shared<QueueObservation>();
+    queue_obs->retained_bytes = RetainedObservationBytes(obs);
     queue_obs->obs = std::move(obs);
-
-    if(!queue_.tryPush(queue_obs))
     {
-        dropped_count_.fetch_add(1, std::memory_order_relaxed);
-        PJSERVER_F_WARN("interaction publish queue full, drop observation!! pjId[%ld], pcId[%ld], peer[%s], time[%ld]\n", queue_obs->obs.project_id, 
-            queue_obs->obs.protocol_id,
-            queue_obs->obs.peer_addr.c_str(),
-            queue_obs->obs.time_ms);
-        return;
+        std::lock_guard<std::mutex> lock(worker_mtx_);
+        if(is_stopping_ || outstanding_records_ >= config_.queue_capacity
+           || outstanding_bytes_ > config_.queue_max_bytes
+           || queue_obs->retained_bytes > config_.queue_max_bytes - outstanding_bytes_)
+        { ++dropped_count_; return; }
+        ++outstanding_records_; outstanding_bytes_ += queue_obs->retained_bytes;
+        try
+        {
+            if(!queue_.tryPush(queue_obs))
+            {
+                --outstanding_records_; outstanding_bytes_ -= queue_obs->retained_bytes;
+                ++dropped_count_; return;
+            }
+        }
+        catch(...)
+        {
+            --outstanding_records_; outstanding_bytes_ -= queue_obs->retained_bytes;
+            ++failed_count_; throw;
+        }
     }
-
     worker_cond_.notify_one();
+
 }
 
 
@@ -108,18 +130,29 @@ void ProtocolInteractionPublisher::fillInteractionSide(InteractionRecord &record
     hint.content_meta = std::move(src.content_meta);
     hint.prefer_hex_text_for_binary = src.prefer_hex_text_for_binary;
 
-    dst.body = InteractionBody::BuildFromBytes(src.body_bytes, 
-        hint, 
-        side, 
-        config_.capture_options, 
-        record.binary_sidecars);
-    
-    if(src.hasRaw())
+    if(src.hasBody() && !src.wire_error_sample && !src.wire_truncated && !src.wire_over_limit)
     {
-        dst.raw_packet = InteractionRawPacket::BuildRawPacketFromBytes(src.raw_bytes, 
-            side, 
-            config_.capture_options, 
-            record.binary_sidecars);
+        SharedByteRanges::Ptr view = std::make_shared<const SharedByteRanges>(src.wire_bytes, src.body_ranges);
+        if(view->size() != src.body_size) { throw std::invalid_argument("capture body size mismatch"); }
+        if(record.protocol_type == ProtocolType::kCustomTcp && src.meta.contains("header_size"))
+        {
+            const uint64_t header = src.meta.at("header_size").get<uint64_t>();
+            const uint64_t body = src.meta.at("body_size").get<uint64_t>();
+            if(header > view->size() || body != view->size() - header)
+            { throw std::invalid_argument("TCP display layout mismatch"); }
+            view = view->Slice(header, body);
+        }
+        dst.body = InteractionBody::BuildFromView(std::move(view), hint, side,
+            config_.capture_options, record.binary_sidecars);
+    }
+    if(src.hasWire() && (src.wire_error_sample || src.wire_truncated))
+    {
+        const size_t count = std::min(src.wire_bytes->size(), config_.capture_options.capture_max_hex_bytes);
+        const std::vector<uint8_t> sample(src.wire_bytes->data(), src.wire_bytes->data() + count);
+        dst.raw_packet = InteractionRawPacket::BuildRawPacketFromBytes(sample, side,
+            config_.capture_options, record.binary_sidecars);
+        dst.raw_packet->size = src.wire_bytes->size();
+        dst.raw_packet->truncated = src.wire_truncated || count < src.wire_bytes->size();
     }
 
 }
@@ -148,23 +181,23 @@ void ProtocolInteractionPublisher::workLoop()
 
 void ProtocolInteractionPublisher::drainQueueTimeOut(int64_t will_timeout)
 {
-    while(!queue_.empty() && kit_muduo::TimeStamp::NowMs() < will_timeout)
+    std::shared_ptr<QueueObservation> item;
+    while(queue_.tryPop(item))
     {
-        std::shared_ptr<QueueObservation> queue_obs = nullptr;
-        while(queue_.tryPop(queue_obs))
+        if(kit_muduo::TimeStamp::NowMs() < will_timeout) { queueObsHandle(item); }
+        else
         {
-            if(kit_muduo::TimeStamp::NowMs() >= will_timeout)
-            {
-                PUBLISHER_F_DEBUG("interaction queue drain timeout!\n");
-                return;
-            }
-            queueObsHandle(queue_obs);
+            const uint64_t bytes = item ? item->retained_bytes : 0;
+            item.reset();
+            std::lock_guard<std::mutex> lock(worker_mtx_);
+            --outstanding_records_; outstanding_bytes_ -= bytes; ++dropped_count_;
         }
     }
+
 }
 
 
-InteractionRecord ProtocolInteractionPublisher::buildRecord(const QueueObservation &queue_obs)
+InteractionRecord ProtocolInteractionPublisher::buildRecord(QueueObservation &queue_obs)
 {
     ProtocolInteractionObservation obs = std::move(queue_obs.obs);
 
@@ -232,6 +265,13 @@ void ProtocolInteractionPublisher::queueObsHandle(std::shared_ptr<QueueObservati
         PUBLISHER_F_WARN("interaction queue data null\n");
         return;
     }
+    // 所有 early-return/异常都在释放 owner 之后归还预算，包含正在处理的项。
+    std::shared_ptr<void> reservation(nullptr, [this, &queue_obs](void*) {
+        const uint64_t bytes = queue_obs->retained_bytes;
+        queue_obs.reset();
+        std::lock_guard<std::mutex> lock(worker_mtx_);
+        --outstanding_records_; outstanding_bytes_ -= bytes;
+    });
     try {
 
         auto cache = queue_obs->obs.weak_record_cache.lock();

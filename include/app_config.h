@@ -125,7 +125,7 @@ AppConfigVars RegisterAppConfigVars(ConfigType& config)
     XX(work.https.cert_chain_file, std::string(), "HTTPS test server PEM certificate chain absolute path");
     XX(work.https.private_key_file, std::string(), "HTTPS test server unencrypted PEM private key absolute path");
 
-    XX(work.interaction.queue_capacity, static_cast<size_t>(4096), "interaction queue capacity");
+    XX(work.interaction.queue_capacity, static_cast<size_t>(512), "interaction queue capacity");
     XX(work.interaction.stop_drain_timeout_ms, static_cast<int64_t>(1000), "interaction drain timeout");
     XX(work.interaction.capture_max_text_bytes, static_cast<size_t>(64*1024), "interaction text capture limit");
     XX(work.interaction.capture_max_hex_bytes, static_cast<size_t>(64*1024), "interaction hex capture limit");

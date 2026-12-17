@@ -68,8 +68,8 @@ static std::string UrlDecode(const std::string &value)
 
 } // namespace
 
-LLhttpParser::LLhttpParser(HttpContext *context)
-    :HttpParser(context)
+LLhttpParser::LLhttpParser(HttpContext *context, HttpParseLimits limits)
+    :HttpParser(context, limits)
     ,is_paused_(false)
 {
     llhttp_settings_init(&settings_);
@@ -80,6 +80,7 @@ LLhttpParser::LLhttpParser(HttpContext *context)
     settings_.on_url = &LLhttpParser::onUrl;
     settings_.on_url_complete = &LLhttpParser::onUrlComplete;
     settings_.on_version = &LLhttpParser::onVersion;
+    settings_.on_version_complete = &LLhttpParser::onVersionComplete;
     settings_.on_header_field = &LLhttpParser::onHeaderField;
     settings_.on_header_field_complete = &LLhttpParser::onHeaderFieldComplete;
     settings_.on_header_value = &LLhttpParser::onHeaderValue;
@@ -103,56 +104,69 @@ bool LLhttpParser::parse(const std::string &data)
 
 bool LLhttpParser::parse(Buffer &buf)
 {
-    const char *data = buf.peek();
+    const char* data = buf.peek();
     const size_t len = buf.readableBytes();
-    auto &raw_capture = context_->rawCapture();
-
     if(is_paused_)
     {
         is_paused_ = false;
+        message_consumed_ = 0;
         llhttp_resume(&parser_);
     }
-
-    // 开启解析
-    // 注意需要把\0去掉
-    llhttp_errno err = llhttp_execute(&parser_, data, len);
-
-    const char *err_pos = llhttp_get_error_pos(&parser_);
+    execute_base_ = data;
+    const llhttp_errno err = llhttp_execute(&parser_, data, len);
     size_t consumed_len = len;
-    if(err_pos != nullptr && err_pos >= data && err_pos <= data + len)
+    if(err != HPE_OK)
     {
-        consumed_len = static_cast<size_t>(err_pos - data);
-        assert(consumed_len <= len);
+        const char* position = llhttp_get_error_pos(&parser_);
+        const auto begin = reinterpret_cast<uintptr_t>(data);
+        const auto finish = begin + len;
+        const auto address = reinterpret_cast<uintptr_t>(position);
+        if(!position || address < begin || address > finish)
+        {
+            context_->setParseError(HttpParseError::kInvalidFormat);
+            return false;
+        }
+        consumed_len = static_cast<size_t>(address - begin);
     }
-
-    // 特别注意: HPE_OK不代表解析到完整报文，只代表当前输入的数据没有问题
-    if(err == HPE_OK)
+    const size_t wire_before = context_->wireCapture().size();
+    if(limits_.capture_wire)
     {
+        auto& wire = context_->wireCapture();
+        if(wire.size() > limits_.max_wire_capture_bytes
+           || consumed_len > limits_.max_wire_capture_bytes - wire.size())
+        {
+            context_->markWireOverLimit();
+            context_->setParseError(HttpParseError::kBodyTooLarge);
+        }
+        else { wire.insert(wire.end(), data, data + consumed_len); }
+    }
+    message_consumed_ += consumed_len;
+    const bool accepted = err == HPE_OK || err == HPE_PAUSED || err == HPE_PAUSED_UPGRADE;
+    if(accepted && !context_->wireOverLimit())
+    {
+        is_paused_ = err != HPE_OK;
         buf.reset(consumed_len);
         return true;
     }
-
-    // 解析到完整报文一定会HPE_PAUSED
-    if(err == HPE_PAUSED || err == HPE_PAUSED_UPGRADE)
+    if(context_->parseError() == HttpParseError::kNone)
+    { context_->setParseError(HttpParseError::kInvalidFormat); }
+    auto& raw = context_->rawCapture();
+    if(limits_.capture_wire)
     {
-        is_paused_ = true;
-        buf.reset(consumed_len);
-        return true;
+        auto& wire = context_->wireCapture();
+        if(wire.size() > limits_.max_error_capture_bytes) { wire.resize(limits_.max_error_capture_bytes); }
+        // 超限分支没有追加本次 consumed 前缀；诊断仍从该前缀起取样。
+        const size_t already = context_->wireOverLimit() ? 0 : consumed_len;
+        const size_t extra = std::min(len - already, limits_.max_error_capture_bytes - wire.size());
+        wire.insert(wire.end(), data + already, data + already + extra);
+        raw = wire;
+        if(wire_before + len > wire.size() || context_->wireOverLimit())
+        { context_->markWireTruncated(); }
     }
-
-    if(HttpParseError::kNone == context_->parseError())
+    else
     {
-        context_->setParseError(HttpParseError::kInvalidFormat);
+        raw.assign(data, data + std::min(len, limits_.max_error_capture_bytes));
     }
-
-    // 解析错误时是否 reset consumed 要谨慎。当前上层会 400+shutdown，
-    // 可以消费已解析部分，也可以保留给日志。最小改动建议先不保留。
-    
-
-    // http捕获 解析失败的原始bytes
-    raw_capture.insert(raw_capture.end(), buf.peek(), buf.peek() + std::min(limits_.max_error_capture_bytes, buf.readableBytes()));
-
-
     buf.reset(consumed_len);
     return false;
 }
@@ -180,7 +194,8 @@ int LLhttpParser::onMethod(llhttp_t* parser, const char *data, size_t len)
     const std::string &s = std::string(data, len);
     HTTP_DEBUG() << "method: " << s << std::endl;
     
-    request->setMethod(HttpRequest::Method::FromString(s));
+    parser_ptr->head_ctx_.method.append(data, len);
+    request->setMethod(HttpRequest::Method::FromString(parser_ptr->head_ctx_.method));
     return HPE_OK;
 }
 
@@ -228,8 +243,7 @@ int LLhttpParser::onUrl(llhttp_t* parser, const char *data, size_t len)
         return parser_ptr->fail(parser, HttpParseError::kStartLineTooLarge, "start line too large");
     }
 
-    std::string s(data, len);
-    HTTP_DEBUG() << "url: " << s << std::endl;
+    HTTP_DEBUG() << "url fragment bytes: " << len << std::endl;
 
     ctx.url.append(data, len);
     
@@ -297,6 +311,8 @@ void LLhttpParser::clear()
     head_ctx_.cur_header.clear();
     head_ctx_.cur_header_val.clear();
     head_ctx_.url.clear();
+    head_ctx_.method.clear();
+    head_ctx_.version.clear();
     head_ctx_.headers.clear();
     start_line_bytes_ = 0;
     header_bytes_ = 0;
@@ -334,8 +350,8 @@ int LLhttpParser::onVersion(llhttp_t* parser, const char *data, size_t len)
         return parser_ptr->fail(parser, HttpParseError::kStartLineTooLarge, "start line too large");
     }
 
-    std::string s = "HTTP/";
-    s += std::string(data, len);
+    parser_ptr->head_ctx_.version.append(data, len);
+    const std::string s = "HTTP/" + parser_ptr->head_ctx_.version;
     HTTP_DEBUG() << "version: " << s << std::endl;
 
     if(ReqType == parser_ptr->type_)
@@ -426,10 +442,7 @@ int LLhttpParser::onHeadersComplete(llhttp_t* parser)
     HttpRequestPtr request = parser_ptr->context_->request();
     HttpResponsePtr response = parser_ptr->context_->response();
 
-    for(auto &it : ctx.headers)
-    {
-        HTTP_DEBUG() << it.first << " : " << it.second << std::endl;
-    }
+    HTTP_DEBUG() << "parsed header count: " << ctx.headers.size() << std::endl;
 
     // headers字段赋值
     if(ReqType == parser_ptr->type_)
@@ -469,6 +482,16 @@ int LLhttpParser::onBody(llhttp_t* parser, const char *data, size_t len)
         return  parser_ptr->fail(parser, HttpParseError::kBodyTooLarge, "body too large");
     }
 
+    if(parser_ptr->limits_.capture_wire && len > 0)
+    {
+        const uint64_t offset = parser_ptr->message_consumed_
+            + static_cast<uint64_t>(data - parser_ptr->execute_base_);
+        auto& ranges = parser_ptr->context_->bodyRanges();
+        if(!ranges.empty() && ranges.back().offset + ranges.back().length == offset)
+        { ranges.back().length += len; }
+        else { ranges.push_back({offset, static_cast<uint64_t>(len)}); }
+        parser_ptr->context_->addCapturedBodyBytes(len);
+    }
     if(ReqType == parser_ptr->type_)
     {
         request->appendBodyData(data, len);

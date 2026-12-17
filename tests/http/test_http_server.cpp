@@ -13,6 +13,8 @@
 #include "net/http/http_request.h"
 #include "net/http/http_response.h"
 #include "net/http/http_server.h"
+#include "net/tcp_connection.h"
+#include "net/http/http_body_producer.h"
 #include "net/http/http_util.h"
 #include "net/inet_address.h"
 #include "net/tcp_server.h"
@@ -603,6 +605,118 @@ TEST(TestHttpServer, DISABLED_servlet)
     loop.loop();
 }
 
+
+namespace {
+struct ProducerState { std::atomic_int reads{0}; std::atomic_bool aborted{false}; };
+class TestProducer:public HttpBodyProducer
+{
+public:
+    TestProducer(EventLoop* loop,std::shared_ptr<ProducerState> state,std::string body,uint64_t declared,bool early=false)
+        :loop_(loop),state_(std::move(state)),body_(std::move(body)),declared_(declared),early_(early) { }
+    uint64_t ContentLength() const override { return declared_; }
+    void RequestNext(size_t maximum,ReadyCallback callback) override
+    {
+        ++state_->reads;
+        const size_t count=std::min<size_t>({maximum,2,body_.size()-cursor_});
+        std::vector<uint8_t> bytes(body_.begin()+cursor_,body_.begin()+cursor_+count); cursor_+=count;
+        const bool eof=early_ || cursor_==body_.size();
+        loop_->queueInLoop([callback=std::move(callback),bytes=FreezeSharedBytes(std::move(bytes)),eof]() mutable {
+            callback({std::move(bytes),eof,{}});
+        });
+    }
+    void OnAborted() override { state_->aborted=true; }
+private:
+    EventLoop* loop_;
+    std::shared_ptr<ProducerState> state_;
+    std::string body_;
+    size_t cursor_{0};
+    uint64_t declared_;
+    bool early_;
+};
+}
+
+/*
+测试思路：异步 producer 每次最多给 2 字节，紧随其后的 pipeline 请求必须在完整 body 后执行。
+示例：GET /stream 返回 abcdef，GET /tail 返回 tail；原始响应顺序必须为 header/abcdef/header/tail。
+*/
+TEST(TestHttpServer, FiniteProducerPreservesPipelineResponseOrdering)
+{
+    EventLoopThread thread(nullptr,"http-finite"); auto* loop=thread.startLoop(); ASSERT_NE(loop,nullptr);
+    std::shared_ptr<HttpServer> server; HttpServerTestGuard guard(loop,&server);
+    auto state=std::make_shared<ProducerState>(); std::promise<uint16_t> started;
+    loop->runInLoop([&] {
+        server=std::make_shared<HttpServer>(loop,InetAddress(0,"127.0.0.1"),"finite",false);
+        server->setThreadNum(0);
+        server->Get("/stream",[state,loop](TcpConnectionPtr,HttpContextPtr ctx) {
+            ctx->response()->setVersion(Version::kHttp11); ctx->response()->setStateCode(200);
+            ctx->response()->setBodyProducer(std::make_shared<TestProducer>(loop,state,"abcdef",6));
+        });
+        server->Get("/tail",[](TcpConnectionPtr,HttpContextPtr ctx) {
+            ctx->response()->setVersion(Version::kHttp11); ctx->response()->setStateCode(200); ctx->response()->setText("tail");
+        });
+        server->start(); started.set_value(server->getBindAddr().toPort());
+    });
+    auto ready=started.get_future(); ASSERT_EQ(ready.wait_for(std::chrono::seconds(2)),std::future_status::ready);
+    FdGuard client(ConnectLoopback(ready.get())); ASSERT_GE(client.fd,0);
+    ASSERT_TRUE(SendAll(client.fd,"GET /stream HTTP/1.1\r\nHost: x\r\n\r\nGET /tail HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"));
+    const auto response=ReadAll(client.fd);
+    const auto first=response.find("\r\n\r\n"); ASSERT_NE(first,std::string::npos);
+    EXPECT_EQ(response.substr(first+4,6),"abcdef");
+    EXPECT_EQ(response.find("HTTP/1.1 200",first+4),first+10);
+    EXPECT_EQ(response.substr(response.size()-4),"tail");
+    EXPECT_EQ(state->reads,3); EXPECT_FALSE(state->aborted);
+}
+
+/*
+测试思路：HEAD 对 producer 只发送对应 Content-Length 的头，不能发起文件读取。
+示例：声明 6 字节内容，HEAD /stream 返回 Content-Length:6，后续 pipeline GET 正常返回 tail。
+*/
+TEST(TestHttpServer, HeadProducerSendsLengthWithoutReadingBody)
+{
+    EventLoopThread thread(nullptr,"http-head-producer"); auto* loop=thread.startLoop();
+    std::shared_ptr<HttpServer> server; HttpServerTestGuard guard(loop,&server);
+    auto state=std::make_shared<ProducerState>(); std::promise<uint16_t> started;
+    loop->runInLoop([&] {
+        server=std::make_shared<HttpServer>(loop,InetAddress(0,"127.0.0.1"),"head-finite",false); server->setThreadNum(0);
+        server->addRoute(ExpectHttpMethods::Get | ExpectHttpMethods::Head,"/stream",std::make_shared<FunctionServlet>([state,loop](TcpConnectionPtr,HttpContextPtr ctx) {
+            ctx->response()->setVersion(Version::kHttp11); ctx->response()->setStateCode(200);
+            ctx->response()->setBodyProducer(std::make_shared<TestProducer>(loop,state,"abcdef",6));
+        }));
+        server->start(); started.set_value(server->getBindAddr().toPort());
+    });
+    auto ready=started.get_future(); ASSERT_EQ(ready.wait_for(std::chrono::seconds(2)),std::future_status::ready);
+    FdGuard client(ConnectLoopback(ready.get())); ASSERT_GE(client.fd,0);
+    ASSERT_TRUE(SendAll(client.fd,"HEAD /stream HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"));
+    const auto response=ReadAll(client.fd);
+    EXPECT_NE(response.find("Content-Length: 6\r\n"),std::string::npos);
+    const auto header_end=response.find("\r\n\r\n"); ASSERT_NE(header_end,std::string::npos);
+    EXPECT_EQ(response.size(),header_end+4); EXPECT_EQ(state->reads,0);
+}
+
+/*
+测试思路：提前 EOF 违反有限长度承诺时强制关闭，不能紧接后续响应伪装成缺失 body 的一部分。
+示例：声明 6 只给 ab/eof，pipeline /tail 不得发送，OnAborted 必须执行。
+*/
+TEST(TestHttpServer, EarlyEofClosesConnectionBeforeNextPipelineResponse)
+{
+    EventLoopThread thread(nullptr,"http-short-producer"); auto* loop=thread.startLoop();
+    std::shared_ptr<HttpServer> server; HttpServerTestGuard guard(loop,&server);
+    auto state=std::make_shared<ProducerState>(); std::atomic_bool tail_called{false}; std::promise<uint16_t> started;
+    loop->runInLoop([&] {
+        server=std::make_shared<HttpServer>(loop,InetAddress(0,"127.0.0.1"),"short-finite",false); server->setThreadNum(0);
+        server->Get("/stream",[state,loop](TcpConnectionPtr,HttpContextPtr ctx) {
+            ctx->response()->setVersion(Version::kHttp11); ctx->response()->setStateCode(200);
+            ctx->response()->setBodyProducer(std::make_shared<TestProducer>(loop,state,"ab",6,true));
+        });
+        server->Get("/tail",[&](TcpConnectionPtr,HttpContextPtr ctx) { tail_called=true; ctx->response()->setText("tail"); });
+        server->start(); started.set_value(server->getBindAddr().toPort());
+    });
+    auto ready=started.get_future(); ASSERT_EQ(ready.wait_for(std::chrono::seconds(2)),std::future_status::ready);
+    FdGuard client(ConnectLoopback(ready.get())); ASSERT_GE(client.fd,0);
+    ASSERT_TRUE(SendAll(client.fd,"GET /stream HTTP/1.1\r\nHost: x\r\n\r\nGET /tail HTTP/1.1\r\nHost: x\r\n\r\n"));
+    const auto response=ReadAll(client.fd); EXPECT_NE(response.find("Content-Length: 6\r\n"),std::string::npos);
+    EXPECT_FALSE(tail_called); EXPECT_TRUE(state->aborted);
+}
 
 int main(int argc, char **argv)
 {

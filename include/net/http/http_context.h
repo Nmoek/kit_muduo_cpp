@@ -10,6 +10,7 @@
 #define __KIT_HTTP_CONTEXT_H__
 
 #include "net/http/http_content_codec.h"
+#include "base/shared_bytes.h"
 #include "net/http/http_request.h"
 #include "net/call_backs.h"
 #include "net/http/http_parser.h"
@@ -26,6 +27,15 @@ class TimeStamp;
 
 namespace http {
 
+struct HttpWireCapture
+{
+    kit_muduo::SharedBytes::Ptr bytes;
+    std::vector<kit_muduo::ByteRange> body_ranges;
+    uint64_t body_size{0};
+    bool truncated{false};
+    bool over_limit{false};
+};
+
 class HttpContext
 {
 public:
@@ -41,7 +51,7 @@ public:
     };
 
 
-    HttpContext();
+    explicit HttpContext(HttpParseLimits limits = {});
     ~HttpContext() = default;
 
     bool parseRequest(const std::string &data, TimeStamp receiveTime);
@@ -84,6 +94,23 @@ public:
     const std::vector<uint8_t>& rawCapture() const { return raw_capture_; }
     std::vector<uint8_t>& rawCapture() { return raw_capture_; }
 
+    const std::vector<uint8_t>& wireCapture() const { return wire_capture_; }
+    std::vector<uint8_t>& wireCapture() { return wire_capture_; }
+    const std::vector<kit_muduo::ByteRange>& bodyRanges() const { return body_ranges_; }
+    std::vector<kit_muduo::ByteRange>& bodyRanges() { return body_ranges_; }
+    uint64_t capturedBodySize() const { return captured_body_size_; }
+    void addCapturedBodyBytes(uint64_t bytes) { captured_body_size_ += bytes; }
+    bool wireOverLimit() const { return wire_over_limit_; }
+    void markWireOverLimit() { wire_over_limit_ = true; }
+    bool wireTruncated() const { return wire_truncated_; }
+    void markWireTruncated() { wire_truncated_ = true; }
+    HttpWireCapture takeWireCapture();
+    int64_t receiveStartedMonotonicMs() const { return receive_started_monotonic_ms_; }
+
+    bool responseInFlight() const { return response_inflight_; }
+    void markResponseInFlight() { response_inflight_=true; }
+    void setResponseAbort(std::function<void()> callback) { response_abort_=std::move(callback); }
+    void abortResponse() { if(response_abort_) { auto callback=std::move(response_abort_); callback(); } }
     void setMaybeUpgrade(bool flag) { maybeUpgrade_ = flag; }
     bool maybeUpgrade() const { return maybeUpgrade_; }
 
@@ -101,6 +128,7 @@ public:
 
 
 private:
+    void prepareNextMessage();
     kit_muduo::http::ContentView makeContentView() const;
 
 private:
@@ -118,7 +146,16 @@ private:
     /// @brief 简单判断是否应该走upgrade路径
     bool maybeUpgrade_{false};
     /// @brief 用于解析失败捕获raw bytes
+    bool response_inflight_{false};
+    std::function<void()> response_abort_;
     std::vector<uint8_t> raw_capture_;
+    std::vector<uint8_t> wire_capture_;
+    std::vector<kit_muduo::ByteRange> body_ranges_;
+    uint64_t captured_body_size_{0};
+    bool wire_over_limit_{false};
+    bool wire_truncated_{false};
+    bool receive_started_{false};
+    int64_t receive_started_monotonic_ms_{0};
 };
 
 

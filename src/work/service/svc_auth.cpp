@@ -107,7 +107,7 @@ LoginResult AuthService::Login(kit_muduo::HttpContextPtr ctx, const LoginRequest
         return result;
     }
 
-    const std::string random_secret = kit_muduo::GenerateUuid() + kit_muduo::GenerateUuid();
+    const std::string random_secret = kit_muduo::GenerateUuidV4() + kit_muduo::GenerateUuidV4();
     kit_dao::UserSession session;
     session.m_userId = user.id;
     session.m_secretHash = PasswordHasher::Hash(random_secret);

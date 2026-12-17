@@ -13,6 +13,9 @@
 #include "domain/domain_log.h"
 #include "domain/protocol_interaction_hub.h"
 #include "net/tcp_server.h"
+#include "net/tcp_connection.h"
+#include "net/event_loop.h"
+#include "base/time_stamp.h"
 #include "net/tcp_server.h"
 
 #include <chrono>
@@ -123,8 +126,44 @@ bool WaitRuntimeStopDone(const char *name,
 }
 
 
+void ProjectServer::submitResponseAndObserve(kit_muduo::TcpConnectionPtr connection,
+    ProtocolInteractionObservation observation, bool close_after_send,
+    int64_t receive_started_monotonic_ms)
+{
+    observation.peer_ip = connection->peerAddr().toIp();
+    observation.peer_port = connection->peerAddr().toPort();
+    observation.request_received_ms = observation.time_ms;
+    auto self = shared_from_this();
+    connection->getLoop()->runInLoop([self, connection, observation = std::move(observation),
+        close_after_send, receive_started_monotonic_ms]() mutable {
+        const auto& bytes = observation.response.wire_bytes;
+        if(connection->connected() && bytes && !bytes->empty()
+           && !observation.response.wire_over_limit)
+        {
+            // 在所属 loop 提交，lambda 持有 wire owner，跨线程不传悬空裸指针。
+            connection->send(bytes->data(), bytes->size());
+            observation.response_queued_ms = kit_muduo::TimeStamp::NowMs();
+            if(receive_started_monotonic_ms > 0)
+            {
+                observation.duration_ms = std::max<int64_t>(0,
+                    kit_muduo::TimeStamp::MonotonicNowMs() - receive_started_monotonic_ms);
+            }
+        }
+        else if(!observation.response.wire_over_limit)
+        {
+            observation.response.wire_bytes.reset();
+            observation.response.body_ranges.clear();
+            observation.response.body_size = 0;
+            observation.response.meta["capture_status"] = "not_submitted";
+        }
+        self->emitObserve(std::move(observation));
+        if(close_after_send) { connection->shutdown(); }
+    });
+}
+
 void ProjectServer::emitObserve(ProtocolInteractionObservation obs)
 {
+    obs.runtime_generation = runtime_generation_;
     try {
 
         if(observe_cb_)

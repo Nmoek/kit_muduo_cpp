@@ -48,7 +48,6 @@ void AttachTcpRequestCaptureFromContext(
     };
 
     obs.request.head_text = req->toHeaderString();
-    obs.request.body_bytes = req->bodyData();
     obs.request.expect_body_type = expect_body_type;
     obs.request.prefer_hex_text_for_binary = expect_body_type == ProtocolBodyType::kBinary;
 
@@ -66,7 +65,6 @@ void AttachTcpResponseCaptureFromContext(
     };
 
     obs.response.head_text = resp->toHeaderString();
-    obs.response.body_bytes = resp->bodyData();
     obs.response.expect_body_type = expect_body_type;
     obs.response.prefer_hex_text_for_binary = expect_body_type == ProtocolBodyType::kBinary;
 }
@@ -431,17 +429,23 @@ void CustomTcpProjectServer::sendAndObserve(kit_muduo::TcpConnectionPtr conn,
         tcp_item,
         std::move(message));
 
-    emitObserve(std::move(obs));
-
-    // 注意这里和http不一样 出错就立马关闭 不向客户端发送任何东西
-    if(is_shutdown)
+    if(data)
     {
-        conn->shutdown();
+        if(data->size() > (64ULL << 20))
+        {
+            obs.response.wire_over_limit = true;
+            obs.response.wire_truncated = true;
+            data->resize(64ULL << 10);
+            is_shutdown = true;
+        }
+        else if(!data->empty())
+        {
+            obs.response.body_ranges = {{0, data->size()}};
+            obs.response.body_size = data->size();
+        }
+        obs.response.wire_bytes = kit_muduo::FreezeSharedBytes(std::move(*data));
     }
-    else
-    {
-        conn->send(data.value());
-    }
+    submitResponseAndObserve(conn, std::move(obs), is_shutdown, ctx->receiveStartedMonotonicMs());
 
 }
 
@@ -495,7 +499,7 @@ ProtocolInteractionObservation CustomTcpProjectServer::buildCustomTcpObservation
         // 解析上下文状态 <kExpectBody  说明请求头就是出错的
         else if(ctx->state() < CustomTcpContext::kExpectBody)
         {
-            obs.request.raw_bytes = ctx->rawCapture();
+            obs.request.wire_error_sample = true;
         }
 
         AttachTcpResponseCaptureFromContext(
@@ -504,6 +508,15 @@ ProtocolInteractionObservation CustomTcpProjectServer::buildCustomTcpObservation
             ProtocolBodyType::kNone);
     }
     
+    obs.request.wire_bytes = ctx->takeWireCapture();
+    obs.request.wire_truncated = ctx->wireTruncated();
+    obs.request.wire_over_limit = ctx->wireOverLimit();
+    obs.request.wire_error_sample = !ctx->gotAll();
+    if(!obs.request.wire_error_sample && obs.request.hasWire())
+    {
+        obs.request.body_size = obs.request.wire_bytes->size();
+        obs.request.body_ranges = {{0, obs.request.body_size}};
+    }
     return obs;
 
 }
@@ -543,7 +556,6 @@ void CustomTcpProjectServer::onMessage(kit_muduo::TcpConnectionPtr conn, kit_mud
         {
             PJSERVER_ERROR() << "custom tcp request parse error! " << std::endl;
 
-            context->rawCapture().assign(buf->peek(), buf->peek() + std::min(buf->readableBytes(), context->limits().max_error_capture_bytes));
 
             // 出错一般直接关闭
             sendAndObserve(conn,

@@ -41,18 +41,20 @@ inline void MarkSideAttachmentsUnavailable(InteractionSide &side) noexcept
 size_t CalculateInteractionSidecarBytes(const InteractionRecord& record) noexcept
 {
     size_t total = 0;
-    for(const auto &sidecar : record.binary_sidecars)
+    for(size_t i = 0; i < record.binary_sidecars.size(); ++i)
     {
-        if(!sidecar.bytes)
+        const auto& view = record.binary_sidecars[i].bytes;
+        if(!view) { continue; }
+        const auto* owner = view->owner().get();
+        bool counted = false;
+        for(size_t j = 0; j < i; ++j)
         {
-            continue;
+            const auto& earlier = record.binary_sidecars[j].bytes;
+            if(earlier && earlier->owner().get() == owner) { counted = true; break; }
         }
-        const size_t bytes_len = sidecar.bytes->size();
+        const uint64_t bytes_len = view->retainedBytes() - (counted && owner ? owner->retainedBytes() : 0);
         if(bytes_len > std::numeric_limits<size_t>::max() - total)
-        {
-            return std::numeric_limits<size_t>::max();
-        }
-
+        { return std::numeric_limits<size_t>::max(); }
         total += bytes_len;
     }
     return total;

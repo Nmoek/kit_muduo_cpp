@@ -153,7 +153,9 @@ std::shared_ptr<std::vector<uint8_t>> BuildAttachmentBinaryMessage(const Interac
 
     out->insert(out->end(), header_len_byte.begin(), header_len_byte.end());
     out->insert(out->end(), header_text.begin(), header_text.end());
-    out->insert(out->end(), bytes->begin(), bytes->end());
+    bytes->ForEach([&out](const uint8_t* data, size_t length) {
+        out->insert(out->end(), data, data + length);
+    });
 
     return out;
 }
@@ -526,7 +528,7 @@ void InteractionLiveContext::markLiveCatchUpCursor(InteractionScope scope, const
 
 ProtocolInteractionHandler::ProtocolInteractionHandler(std::shared_ptr<ProtocolSvcInterface> svc, 
     std::shared_ptr<RuntimeControllerInterface> runtime_controller, 
-    std::shared_ptr<ProtocolInteractionHub> hub,
+    std::shared_ptr<InteractionInstantSink> hub,
     InteractionLiveConfig live_config)
     :pc_svc_(std::move(svc))
     ,runtime_controller_(runtime_controller)

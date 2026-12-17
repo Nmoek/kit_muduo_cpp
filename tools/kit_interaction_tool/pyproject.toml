@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kit-interaction-tool"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["zstandard==0.25.0"]
+
+[project.scripts]
+kit-interaction = "kit_interaction_tool.__main__:main"

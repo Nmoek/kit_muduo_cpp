@@ -45,52 +45,6 @@ void AssignHexPrefix(InteractionBody &body, const std::vector<uint8_t> &data, si
 }
 
 
-inline InteractionPayloadKind ContentMetaToBinaryKind(const ContentMeta& meta)
-{
-    if(IsJsonLikeContent(meta))
-    {
-        return InteractionPayloadKind::kJson;
-    }
-    if(IsXmlLikeContent(meta))
-    {
-        return InteractionPayloadKind::kXml;
-    }
-    if(IsTextLikeContent(meta))
-    {
-        return InteractionPayloadKind::kText;
-    }
-    if(meta.parsed_media_type.type == "image")
-    {
-        return InteractionPayloadKind::kImage;
-    }
-    if(meta.parsed_media_type.type == "audio")
-    {
-        return InteractionPayloadKind::kAudio;
-    }
-    if(meta.parsed_media_type.type == "video")
-    {
-        return InteractionPayloadKind::kVideo;
-    }
-    if(meta.media_type == "application/pdf")
-    {
-        return InteractionPayloadKind::kPdf;
-    }
-    if(meta.media_type == "multipart/form-data")
-    {
-        return InteractionPayloadKind::kMultiForm;
-    }
-    if(meta.media_type == "application/zip"
-        || meta.media_type == "application/x-zip-compressed"
-        || meta.media_type == "application/gzip"
-        || meta.media_type == "application/x-gzip"
-        || meta.media_type == "application/x-tar"
-        || meta.media_type == "application/x-7z-compressed"
-        || meta.media_type == "application/x-rar-compressed")
-    {
-        return InteractionPayloadKind::kArchive;
-    }
-    return InteractionPayloadKind::kUnknown;
-}
 
 /**
  * @brief 通过Http的`Content-Type`推导更具体的Body数据类型(Http、类Http协议可用)
@@ -116,7 +70,7 @@ InteractionPayloadKind GuessBinaryKindFromContentType(const std::string &media_t
             return InteractionPayloadKind::kText;
         }
     }
-    return ContentMetaToBinaryKind(meta);
+    return ContentMetaToInteractionKind(meta);
 }
 
 }
@@ -251,7 +205,7 @@ InteractionBody& InteractionBody::fillMultiFormBdoy(const std::vector<uint8_t> &
 
         INTERAC_F_DEBUG("body multiform field info: name[%s], filename[%s], media_type[%s], size[%lu]\n", part.name.c_str(), part.filename.c_str(), part.meta.media_type.c_str(), part.data.size());
         
-        const auto part_kind = ContentMetaToBinaryKind(part.meta);
+        const auto part_kind = ContentMetaToInteractionKind(part.meta);
         
 
         std::string part_text;
@@ -308,7 +262,7 @@ InteractionBody& InteractionBody::fillMultiFormBdoy(const std::vector<uint8_t> &
         {
             sidecars.push_back(BinarySidecar{
                 .attachment_ref = ref,
-                .bytes = std::make_shared<const std::vector<uint8_t>>(part.data),
+                .bytes = kit_muduo::SharedByteRanges::FromBytes(part.data),
             });
         }
     }
@@ -367,13 +321,111 @@ InteractionBody& InteractionBody::fillBinaryBdoy(const std::vector<uint8_t> &dat
         {
             sidecars.push_back(BinarySidecar{
                 .attachment_ref = ref,
-                .bytes = std::make_shared<const std::vector<uint8_t>>(data),
+                .bytes = kit_muduo::SharedByteRanges::FromBytes(data),
             });
         }
     
     }
 
     return *this;
+}
+
+InteractionBody InteractionBody::BuildFromView(SharedByteRanges::Ptr data,
+    const InteractionPayloadHint& hint, ProtocolSide side,
+    const InteractionCaptureOptions& options, std::vector<BinarySidecar>& sidecars)
+{
+    InteractionBody body;
+    body.expect_kind = ProtocolBodyTypeToInterKind(hint.expect_body_type);
+    if(!data || data->empty()) { return body; }
+    body.size = data->size();
+    body.sha1 = Sha1BytesBase64Helper(*data);
+    auto type = hint.expect_body_type;
+    if(type == ProtocolBodyType::kNone &&
+       (hint.protocol_type == ProtocolType::kHttp || hint.protocol_type == ProtocolType::kHttps))
+    { type = GuessProtocolBodyTypeFromContentMeta(hint.content_meta); }
+    const std::string flag = ProtocolSideToString(side) + ".body";
+    if(type == ProtocolBodyType::kMultiForm)
+    {
+        body.kind = InteractionPayloadKind::kMultiForm;
+        body.captured_size = data->size();
+        try
+        {
+            const auto boundary = GetContentTypeParam(hint.content_meta, "boundary");
+            if(!boundary) { throw std::invalid_argument("multipart boundary missing"); }
+            const auto parts = MultiForm::ParseLayout(*data, *boundary);
+            size_t index = 0;
+            for(const auto& part : parts)
+            {
+                auto bytes = data->Slice(part.body_offset, part.body_length);
+                auto kind = ContentMetaToInteractionKind(part.metadata.meta);
+                if(kind == InteractionPayloadKind::kUnknown) { kind = InteractionPayloadKind::kBinary; }
+                InteractionAttachmentRef ref;
+                ref.side = ProtocolSideToString(side);
+                ref.flag = flag + ".multiform." + std::to_string(++index);
+                ref.kind = kind; ref.size = bytes->size();
+                ref.sha1 = Sha1BytesBase64Helper(*bytes);
+                ref.attachment_id = ref.flag + ":" + ref.sha1.substr(0, 16);
+                const bool text = kind == InteractionPayloadKind::kText || kind == InteractionPayloadKind::kJson
+                    || kind == InteractionPayloadKind::kXml || kind == InteractionPayloadKind::kEmpty;
+                ref.captured_size = std::min<uint64_t>(bytes->size(), text ? options.capture_max_text_bytes
+                    : options.capture_max_binary_attachment_bytes);
+                ref.truncated = ref.captured_size < ref.size;
+                ref.binary_available = !text && !ref.truncated;
+                if(text)
+                {
+                    const auto prefix = bytes->Prefix(ref.captured_size);
+                    ref.text = Utf8SafePrefix(prefix.data(), prefix.size(), prefix.size());
+                    ref.captured_size = ref.text.size(); ref.truncated = ref.captured_size < ref.size;
+                }
+                body.attachments.push_back(ref);
+                if(ref.binary_available) { sidecars.push_back({ref, std::move(bytes)}); }
+            }
+            return body;
+        }
+        catch(const std::exception&)
+        {
+            body.error_message = "multipart preview parse failed";
+            AssignHexPrefix(body, data->Prefix(options.capture_max_hex_bytes), options.capture_max_hex_bytes);
+            body.size = data->size(); body.truncated = body.captured_size < body.size;
+            return body;
+        }
+    }
+    if(type == ProtocolBodyType::kJson || type == ProtocolBodyType::kXml || type == ProtocolBodyType::kText)
+    {
+        const auto prefix = data->Prefix(std::max(options.capture_max_text_bytes, options.capture_max_hex_bytes));
+        std::vector<BinarySidecar> ignored;
+        body = BuildFromBytes(prefix, hint, side, options, ignored);
+        body.size = data->size(); body.sha1 = Sha1BytesBase64Helper(*data);
+        body.truncated = body.captured_size < body.size;
+        if(data->size() > prefix.size())
+        {
+            // 对完整 body 才能声称 JSON/XML 校验失败；预览截断不代表源内容损坏。
+            body.kind = ProtocolBodyTypeToInterKind(type);
+            body.error_message.clear();
+        }
+        return body;
+    }
+    body.kind = (hint.protocol_type == ProtocolType::kHttp || hint.protocol_type == ProtocolType::kHttps)
+        ? GuessBinaryKindFromContentType(hint.content_meta.media_type) : InteractionPayloadKind::kBinary;
+    if(hint.prefer_hex_text_for_binary)
+    {
+        body.text = BytesToHexString(data->Prefix(options.capture_max_hex_bytes));
+        body.captured_size = std::min<uint64_t>(data->size(), options.capture_max_hex_bytes);
+        body.truncated = body.captured_size < body.size;
+    }
+    else
+    {
+        body.captured_size = std::min<uint64_t>(data->size(), options.capture_max_binary_attachment_bytes);
+        body.truncated = body.captured_size < body.size;
+        InteractionAttachmentRef ref;
+        ref.attachment_id = flag + ":" + body.sha1.substr(0, 16);
+        ref.side = ProtocolSideToString(side); ref.flag = flag; ref.kind = body.kind;
+        ref.size = body.size; ref.captured_size = body.captured_size;
+        ref.truncated = body.truncated; ref.binary_available = !body.truncated; ref.sha1 = body.sha1;
+        body.attachments.push_back(ref);
+        if(ref.binary_available) { sidecars.push_back({ref, std::move(data)}); }
+    }
+    return body;
 }
 
 InteractionBody InteractionBody::BuildFromBytes(const std::vector<uint8_t> &data, const InteractionPayloadHint &hint, const ProtocolSide &side, const InteractionCaptureOptions &options, std::vector<BinarySidecar> &sidecars)

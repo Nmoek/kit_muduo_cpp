@@ -10,6 +10,7 @@
 #define __KIT_HTTP_RESPONSE_H__
 
 #include "net/http/http_content.h"
+#include "net/http/http_body_producer.h"
 #include "net/http/http_util.h"
 #include "net/buffer.h"
 #include "base/time_stamp.h"
@@ -25,6 +26,13 @@ namespace kit_muduo {
 class ContentParser;
 
 namespace http {
+
+struct HttpSerializedResponse
+{
+    std::vector<uint8_t> wire_bytes;
+    uint64_t body_offset{0};
+    uint64_t body_length{0};
+};
 
 class HttpResponse
 {
@@ -69,27 +77,31 @@ public:
 
     const std::vector<uint8_t>& bodyData() const { return body_data_; }
     std::vector<uint8_t>& bodyData() { return body_data_; }
-    void setBodyData(const std::vector<uint8_t>& data) { body_data_ = data; }
-    void setBodyData(std::vector<uint8_t>&& data) { body_data_ = std::move(data); }
+    void setBodyData(const std::vector<uint8_t>& data) { body_producer_.reset(); body_data_ = data; }
+    void setBodyData(std::vector<uint8_t>&& data) { body_producer_.reset(); body_data_ = std::move(data); }
     void setBodyData(const std::vector<char>& data);
     void setBodyData(const std::string& data);
     void appendBodyData(const char* start, size_t len);
     void appendBodyData(const std::string& data);
     void appendBodyData(const std::vector<char>& data);
     void appendBodyData(const std::vector<uint8_t>& data);
-    void resetBodyData() { body_data_.clear(); }
+    void resetBodyData() { body_producer_.reset(); body_data_.clear(); }
     std::string bodyString() const;
 
     void setJson(const nlohmann::json& root);
     void setText(const std::string& text);
     void setOctetStream(std::vector<uint8_t> data);
 
+    void setBodyProducer(std::shared_ptr<HttpBodyProducer> producer);
+    const std::shared_ptr<HttpBodyProducer>& bodyProducer() const { return body_producer_; }
     std::string toHeaderString() const;
+    HttpSerializedResponse serialize(bool head_response = false) const;
     std::vector<uint8_t> toBytes() const;
     std::string toString() const;
 
 protected:
     /// @brief 状态码
+    std::shared_ptr<HttpBodyProducer> body_producer_;
     StateCode state_code_;
     /// @brief 协议版本
     Version version_;

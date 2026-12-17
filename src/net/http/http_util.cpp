@@ -71,7 +71,10 @@ std::unordered_map<int32_t, std::string> StateCode::s_m_codeMessageMap{
     {k431RequestHeaderFieldsTooLarge, "Request Header Fields Too Largeg"},
     {k455MethodNotValid,             "Method Not Valid"},
     {k500InternalServerError,        "Internal Server Error"},
-    {k503ServiceUnavailable, "Service Unavailable"}
+    {k503ServiceUnavailable, "Service Unavailable"},
+    {k304NotModified,"Not Modified"},
+    {k409Conflict,"Conflict"},
+    {k507InsufficientStorage,"Insufficient Storage"}
 };
 
 bool IsHeaderName(const std::string& actual, const std::string& expected)

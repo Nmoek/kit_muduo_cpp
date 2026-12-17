@@ -7,12 +7,14 @@
  * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "base/util.h"
+#include "base/shared_bytes.h"
 #include "base/base_log.h"
 #include "cppcodec/base64_rfc4648.hpp"
 #include "stduuid/uuid.h"
 #include "simdutf.h"
 
 #include <ctime>
+#include <openssl/rand.h>
 #include <zlib.h>
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -27,6 +29,20 @@ namespace kit_muduo
 {
 
 thread_local pid_t t_thread_id = 0;
+
+
+namespace {
+
+
+inline std::string ToHexByte(uint8_t byte)
+{
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string str{kHex[(byte >> 4) & 0x0F]};
+    return str + kHex[byte & 0x0F];
+}
+
+
+} // namespace
 
 
 pid_t GetPid()
@@ -117,7 +133,7 @@ void DelSpaceHelper(std::string &str)
  * @brief 生成UUID
  * @return std::string 
  */
-std::string GenerateUuid()
+std::string GenerateUuidV4()
 {
     std::random_device rd;
     auto seed_data = std::array<int, std::mt19937::state_size> {};
@@ -130,6 +146,15 @@ std::string GenerateUuid()
 
     uuids::uuid uuid = gen();
     return uuids::to_string(uuid);
+}
+
+std::string Sha1BytesBase64Helper(const SharedByteRanges& data)
+{
+    uuids::detail::sha1 sha;
+    data.ForEach([&sha](const uint8_t* bytes, size_t length) { sha.process_bytes(bytes, length); });
+    uuids::detail::sha1::digest8_t digest;
+    sha.get_digest_bytes(digest);
+    return cppcodec::base64_rfc4648::encode(digest);
 }
 
 std::string Sha1BytesBase64Helper(const std::vector<uint8_t> &data)
@@ -299,5 +324,79 @@ uint32_t CalcCrc32_2(const unsigned char *buf, uint32_t len)
     }
     return crc ^ 0xFFFFFFFFU;
 }
+
+std::string GenerateUuidV7()
+{
+    const uint64_t ts_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count()
+    );
+
+    uint8_t bytes[16] = {0};
+
+    // 前 48bit：毫秒时间戳，大端
+    bytes[0] = static_cast<uint8_t>((ts_ms >> 40) & 0xFF);
+    bytes[1] = static_cast<uint8_t>((ts_ms >> 32) & 0xFF);
+    bytes[2] = static_cast<uint8_t>((ts_ms >> 24) & 0xFF);
+    bytes[3] = static_cast<uint8_t>((ts_ms >> 16) & 0xFF);
+    bytes[4] = static_cast<uint8_t>((ts_ms >>  8) & 0xFF);
+    bytes[5] = static_cast<uint8_t>( ts_ms        & 0xFF);
+
+    // 后 80bit：密码学随机
+    if(1 != RAND_bytes(bytes + 6, 10))
+    {
+        throw std::runtime_error("GenerateUuidV7: RAND_bytes failed");
+    }
+
+    bytes[6] = static_cast<uint8_t>(0x70 | (bytes[6] & 0x0F)); // version = 7
+    bytes[8] = static_cast<uint8_t>(0x80 | (bytes[8] & 0x3F)); // variant = 0b10
+
+    std::string out;
+    out.reserve(36);
+    for(size_t i = 0; i < 16; ++i)
+    {
+        if(4 == i || 6 == i || 8 == i || 10 == i)
+        {
+            out += "-";
+        }
+        out += ToHexByte(bytes[i]);
+    }
+    // 固定16byte 输出32+4个字符
+    if(out.size() != 36)
+    {
+        throw std::runtime_error("GenerateUuidV7: size invalid");
+    }
+
+    return out;
+}
+
+
+bool IsCanonicalUuid(const std::string& value)
+{
+    if(36 != value.size())
+    {
+        return false;
+    }
+    for(size_t i = 0; i < 36; ++i)
+    {
+        const char c = value[i];
+        if(8 == i || 13 == i || 18 == i || 23 == i)
+        {
+            if('-' != c)
+            {
+                return false;
+            }
+            continue;
+        }
+        const bool is_digit = (c >= '0' && c <= '9');
+        const bool is_lower_hex = (c >= 'a' && c <= 'f');
+        if(!is_digit && !is_lower_hex)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 
 } // namespace kit

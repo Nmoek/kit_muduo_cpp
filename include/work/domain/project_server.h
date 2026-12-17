@@ -54,6 +54,9 @@ public:
 
     kit_muduo::EventLoop *getLoop();
 
+    void setRuntimeGeneration(uint64_t generation) { runtime_generation_ = generation; }
+    uint64_t runtimeGeneration() const { return runtime_generation_; }
+
     void setObserveCallback(ObserveCallback cb) { observe_cb_ = std::move(cb); }
 
     std::shared_ptr<InteractionRecordCache> cache() const { return notice_cache_; }
@@ -87,6 +90,9 @@ protected:
 protected:
 
     void emitObserve(ProtocolInteractionObservation obs);
+    void submitResponseAndObserve(kit_muduo::TcpConnectionPtr connection,
+        ProtocolInteractionObservation observation, bool close_after_send,
+        int64_t receive_started_monotonic_ms);
 
 protected:
     kit_muduo::TcpServer tcp_server_;
@@ -98,6 +104,7 @@ protected:
     std::atomic_bool stopped_{false};
     /// @brief 观测回调
     ObserveCallback observe_cb_;
+    uint64_t runtime_generation_{0};
     /// @brief 协议项交互实时流缓存
     std::shared_ptr<InteractionRecordCache> notice_cache_;
 };

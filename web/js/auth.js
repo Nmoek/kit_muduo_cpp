@@ -293,6 +293,7 @@
             syncSidebarLinks();
             syncAdminNav(user);
             renderUserPanel(user);
+            KitProxy.historyNotifications?.start();
         }
         return user;
     }

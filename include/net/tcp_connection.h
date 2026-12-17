@@ -62,7 +62,21 @@ public:
     void send(const std::vector<char>& buf);
     void send(const std::vector<uint8_t>& buf);
 
+    /**
+     * @brief 发送一段连续内存
+     *
+     * 所属 loop 线程内调用：直接写出，未写完的部分追加到输出缓冲，不做额外拷贝。
+     * 跨线程调用：先拷贝一份再投递到所属 loop，返回后调用方即可释放或改写 data。
+     *
+     * @param data 数据起始地址
+     * @param len 字节数
+     */
+    void send(const void* data, size_t len);
+
     void shutdown();
+    void forceClose();
+    void stopRead();
+    void startRead();
 
     void connectEstablished();
     void connectDestroyed();

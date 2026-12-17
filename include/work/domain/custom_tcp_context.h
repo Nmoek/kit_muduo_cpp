@@ -11,6 +11,7 @@
 
 #include "net/call_backs.h"
 #include "protocol_interaction.h"
+#include "base/shared_bytes.h"
 
 #include <string>
 #include <memory>
@@ -72,7 +73,8 @@ struct CustomTcpParseResult
 
 struct CustomTcpParseLimits
 {
-    size_t max_error_capture_bytes{1 * 1024};
+    size_t max_error_capture_bytes{64 * 1024};
+    uint64_t max_wire_capture_bytes{64ULL << 20};
 };
 
 
@@ -117,6 +119,11 @@ public:
     std::vector<uint8_t>& rawCapture() { return raw_capture_; }
     const std::vector<uint8_t>& rawCapture() const { return raw_capture_; }
 
+    kit_muduo::SharedBytes::Ptr takeWireCapture();
+    bool wireOverLimit() const { return wire_over_limit_; }
+    bool wireTruncated() const { return wire_truncated_; }
+    int64_t receiveStartedMonotonicMs() const { return receive_started_monotonic_ms_; }
+
     const CustomTcpParseLimits& limits() const { return limits_; }
 
 private:
@@ -137,6 +144,11 @@ private:
     std::vector<uint8_t> raw_capture_;
     /// @brief tcp解析限制配置
     CustomTcpParseLimits limits_;
+    std::vector<uint8_t> wire_capture_;
+    bool wire_over_limit_{false};
+    bool wire_truncated_{false};
+    bool receive_started_{false};
+    int64_t receive_started_monotonic_ms_{0};
 };
 using CustomTcpContextPtr = std::shared_ptr<CustomTcpContext>;
 

@@ -16,11 +16,13 @@
 #include "gtest/gtest.h"
 
 #include <arpa/inet.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
 #include <cstring>
 #include <future>
+#include <memory>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
@@ -162,6 +164,27 @@ std::string RecvSome(int32_t fd)
     if(n > 0)
     {
         data.append(buf, static_cast<size_t>(n));
+    }
+    return data;
+}
+
+std::string RecvExactly(int32_t fd, size_t expect_size)
+{
+    std::string data;
+    data.reserve(expect_size);
+    std::vector<char> buf(64 * 1024);
+    while(data.size() < expect_size)
+    {
+        ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
+        if(n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if(n <= 0)
+        {
+            break;
+        }
+        data.append(buf.data(), static_cast<size_t>(n));
     }
     return data;
 }
@@ -357,6 +380,153 @@ TEST(TestTcpServer, CrossThreadSendStringKeepsPayloadAliveUntilLoopCallback)
     ASSERT_EQ(connected_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
 
     const std::string received = RecvSome(client_fd.fd);
+    EXPECT_EQ(received, payload);
+
+    ASSERT_TRUE(StopTcpServer(loop, server));
+    ASSERT_TRUE(ResetTcpServerAndQuitLoop(loop, &server));
+}
+
+/*
+测试思路：
+1. 在连接所属 loop 线程内调用 TcpConnection::send(const void*, size_t)，
+   发送一块 8 MiB 大缓冲中间的一段切片（偏移 3，长度 8 MiB - 10）。
+2. 8 MiB 远超 loopback socket 发送缓冲，一次 ::write 写不完，剩余部分会进入
+   输出缓冲，由写事件继续发送，覆盖"部分写出 + 追加输出缓冲"路径。
+3. 客户端必须收到与切片逐字节一致的数据：既不多发前后的字节，也不丢中间的字节。
+
+示例：
+  big:     [x x x | 0 1 2 ... 切片 ... | y y y y y y y]
+           0      3                    3+len
+                  \______ send(big.data() + 3, len) ______/
+  client <-------- 恰好 len 字节，内容与切片一致
+*/
+TEST(TestTcpServer, InLoopSendRawPointerSendsExactSliceIncludingPartialWrite)
+{
+    auto port_result = PickUnusedLoopbackPort();
+    if(!port_result.ok)
+    {
+        GTEST_SKIP() << "loopback TCP socket unavailable: " << port_result.error;
+    }
+    const uint16_t port = port_result.port;
+
+    EventLoopThread loop_thread(nullptr, "tcp_send_raw_inloop_test");
+    EventLoop *loop = loop_thread.startLoop();
+    ASSERT_NE(loop, nullptr);
+
+    constexpr size_t kBigSize = 8 * 1024 * 1024;
+    constexpr size_t kOffset = 3;
+    constexpr size_t kLen = kBigSize - 10;
+    auto big = std::make_shared<std::vector<uint8_t>>(kBigSize);
+    for(size_t i = 0; i < kBigSize; ++i)
+    {
+        (*big)[i] = static_cast<uint8_t>(i * 131 + 7);
+    }
+    const std::string expected(reinterpret_cast<const char*>(big->data() + kOffset), kLen);
+
+    std::shared_ptr<TcpServer> server;
+    std::promise<void> started;
+    auto started_future = started.get_future();
+
+    loop->runInLoop([&]() {
+        server = std::make_shared<TcpServer>(
+            loop,
+            InetAddress(port, "127.0.0.1"),
+            "tcp-send-raw-inloop-test",
+            TcpServer::KReusePort);
+        server->setThreadNum(0);
+        server->setConnectionCallback([big](const TcpConnectionPtr &conn) {
+            if(!conn->connected())
+            {
+                return;
+            }
+            // 连接回调运行在所属 loop 线程内，走直接写出路径
+            conn->send(big->data() + kOffset, kLen);
+        });
+        server->start();
+        started.set_value();
+    });
+
+    ASSERT_EQ(started_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    FdGuard client_fd(ConnectLoopback(port));
+    ASSERT_GE(client_fd.fd, 0);
+
+    const std::string received = RecvExactly(client_fd.fd, kLen);
+    ASSERT_EQ(received.size(), kLen);
+    EXPECT_TRUE(received == expected);
+
+    ASSERT_TRUE(StopTcpServer(loop, server));
+    ASSERT_TRUE(ResetTcpServerAndQuitLoop(loop, &server));
+}
+
+/*
+测试思路：
+1. 在业务线程中跨线程调用 TcpConnection::send(const void*, size_t)。
+2. send 返回后立刻改写并释放源缓冲，验证跨线程路径在投递前已拷贝数据，
+   loop 线程真正发送时不会读到被改写或已释放的内存。
+
+示例：
+  business thread:
+      local = "raw pointer cross thread payload"
+      conn->send(local.data(), local.size())   -> 投递 lambda(拷贝)
+      local 改写为 'x' 并释放
+  loop thread:
+      sendInLoop(拷贝.data(), 拷贝.size())
+  client <--- "raw pointer cross thread payload"
+*/
+TEST(TestTcpServer, CrossThreadSendRawPointerCopiesBeforeQueue)
+{
+    auto port_result = PickUnusedLoopbackPort();
+    if(!port_result.ok)
+    {
+        GTEST_SKIP() << "loopback TCP socket unavailable: " << port_result.error;
+    }
+    const uint16_t port = port_result.port;
+
+    EventLoopThread loop_thread(nullptr, "tcp_send_raw_cross_test");
+    EventLoop *loop = loop_thread.startLoop();
+    ASSERT_NE(loop, nullptr);
+
+    std::shared_ptr<TcpServer> server;
+    std::promise<void> started;
+    auto started_future = started.get_future();
+    std::promise<void> connected;
+    auto connected_future = connected.get_future();
+
+    const std::string payload = "raw pointer cross thread payload";
+    loop->runInLoop([&]() {
+        server = std::make_shared<TcpServer>(
+            loop,
+            InetAddress(port, "127.0.0.1"),
+            "tcp-send-raw-cross-test",
+            TcpServer::KReusePort);
+        server->setThreadNum(0);
+        server->setConnectionCallback([&](const TcpConnectionPtr &conn) {
+            if(!conn->connected())
+            {
+                return;
+            }
+            connected.set_value();
+            Thread business_thread([conn, payload]() {
+                auto local = std::make_unique<std::vector<char>>(payload.begin(), payload.end());
+                conn->send(local->data(), local->size());
+                std::fill(local->begin(), local->end(), 'x');
+                local.reset();
+            }, "tcp_send_raw_business");
+            business_thread.start();
+            business_thread.join();
+        });
+        server->start();
+        started.set_value();
+    });
+
+    ASSERT_EQ(started_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    FdGuard client_fd(ConnectLoopback(port));
+    ASSERT_GE(client_fd.fd, 0);
+    ASSERT_EQ(connected_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    const std::string received = RecvExactly(client_fd.fd, payload.size());
     EXPECT_EQ(received, payload);
 
     ASSERT_TRUE(StopTcpServer(loop, server));

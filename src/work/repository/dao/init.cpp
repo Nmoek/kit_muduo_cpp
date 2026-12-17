@@ -7,6 +7,7 @@
  * @copyright Copyright (c) 2025 HIKRayin
  */
 #include "dao/init.h"
+#include <cstdlib>
 #include "dao/dao_log.h"
 #include "dao/sqlite_orm_pool.h"
 #include "sqlite3.h"
@@ -80,6 +81,7 @@ SqliteOrmPoolConfig MakeSqlitePoolConfig()
     config.VAR = *(APP_CONFIG_VARS_SYSTEM_SQLITE_DB(VAR)->value())
 
     XX(path);
+    if(const auto* path=std::getenv("KIT_CONFIG_DB_PATH")) { if(*path) { config.path=path; } }
     XX(pool_capacity);
     XX(busy_timeout_ms);
     XX(synchronous);

@@ -14,6 +14,8 @@
 #include "domain/type.h"
 #include "runtime/runtime_log.h"
 #include "runtime/runtime_controller.h"
+#include "service/svc_history.h"
+#include "domain/protocol_interaction_hub.h"
 #include "service/svc_project.h"
 #include "service/svc_protocol.h"
 #include "domain/project_server.h"
@@ -79,6 +81,7 @@ ProjectRuntimeManager::ProjectRuntimeManager(std::shared_ptr<ProjectSvcInterface
 
 void ProjectRuntimeManager::shutdown()
 {
+    if(shutting_down_.exchange(true)) { return; }
     std::vector<std::shared_ptr<ProjectServer>> servers;
     {
         std::unique_lock<std::mutex> lock(register_mtx_);
@@ -101,6 +104,12 @@ void ProjectRuntimeManager::shutdown()
         }
     }
 
+    if(history_)
+    {
+        const auto stopped=history_->Shutdown();
+        if(!stopped.ok()) { RUNPJMA_F_WARN("history shutdown incomplete, pending recovery required\n"); }
+    }
+    if(publisher_) { publisher_->stop(); }
     loop_pool_.shutdown();
 }
 
@@ -263,6 +272,7 @@ std::shared_ptr<std::mutex> ProjectRuntimeManager::lockForProject(int64_t projec
 
 ProjectRuntimeResult ProjectRuntimeManager::startProjectImpl(kit_muduo::HttpContextPtr ctx, int64_t project_id)
 {
+    if(shutting_down_) { return ProjectRuntimeResult::Failed(RuntimeControlCode::kServiceFailed); }
     const auto &p = project_svc_->GetById(ctx, project_id);
     if(p.m_id <= 0)
     {
@@ -313,6 +323,11 @@ ProjectRuntimeResult ProjectRuntimeManager::stopProjectImpl(kit_muduo::HttpConte
         return ProjectRuntimeResult::Failed(RuntimeControlCode::kRuntimeApplyFailed);
     }
 
+    if(history_)
+    {
+        const auto sealed=history_->SealByProject(ctx,project_id,project_server->runtimeGeneration());
+        if(!sealed.ok()) { RUNPJMA_F_WARN("history seal after runtime stop requires recovery pjId[%ld]\n",project_id); }
+    }
     // 交互实时数据清理
     if(inter_cleanup_cb_)
     {
@@ -505,17 +520,19 @@ ProjectRuntimeResult ProjectRuntimeManager::createAndStartProjectServerImpl(kit_
 
     uint16_t cur_listen_port = project_server->getBindAddr().toPort();
 
-    std::weak_ptr<ProtocolInteractionPublisher> weak_publisher(publisher_);
-    // 协议交互详情发布器器 挂载
-    project_server->setObserveCallback([weak_publisher](const ProtocolInteractionObservation &obs){
-        auto publisher = weak_publisher.lock()
-        ;
-        if(!publisher)
-        {
-            RUNPJMA_F_INFO("protocol interaction publisher null\n");
-            return;
-        }
-        publisher->publish(std::move(obs));
+    static std::atomic_uint64_t next_generation{1};
+    const auto generation=next_generation.fetch_add(1);
+    project_server->setRuntimeGeneration(generation);
+    if(history_)
+    {
+        const auto opened=history_->EnsureSession(ctx,project_id,p.m_userId,generation);
+        if(!opened.ok()) { RUNPJMA_F_WARN("history capture degraded for runtime pjId[%ld]\n",project_id); }
+    }
+    const std::weak_ptr<ProtocolInteractionPublisher> weak_publisher(publisher_);
+    const std::weak_ptr<HistoryCaptureSink> weak_history(history_sink_);
+    project_server->setObserveCallback([weak_publisher,weak_history](ProtocolInteractionObservation observation) {
+        if(auto history=weak_history.lock()) { history->publish(observation); }
+        if(auto publisher=weak_publisher.lock()) { publisher->publish(std::move(observation)); }
     });
 
     // 协议项全部挂载成功后 开启监听
@@ -528,6 +545,7 @@ ProjectRuntimeResult ProjectRuntimeManager::createAndStartProjectServerImpl(kit_
         RUNPJMA_F_ERROR("UpdateRuntimeState error! pjId[%ld] \n", project_id);
 
         project_server->stop();
+        if(history_) { history_->SealByProject(ctx,project_id,generation); }
         removeServer(project_id);
 
         return ProjectRuntimeResult::Failed(RuntimeControlCode::kPersistFailed);

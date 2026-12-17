@@ -10,6 +10,9 @@
 #include "domain/protocol_interaction_hub.h"
 #include "domain/project_server_factory.h"
 #include "ioc/interaction.h"
+#include "ioc/history.h"
+#include "web/web_history.h"
+#include "net/http/http_response.h"
 #include "net/http/http_server.h"
 #include "net/event_loop.h"
 #include "web/web_project.h"
@@ -47,6 +50,12 @@
 #include <memory>
 #include <vector>
 #include <signal.h>
+#include <sys/signalfd.h>
+#include <unistd.h>
+#include <thread>
+#include <atomic>
+#include <pthread.h>
+#include "net/channel.h"
 #if defined(__SANITIZE_ADDRESS__) || defined(__has_feature)
  #if defined(__has_feature)
   #if __has_feature(address_sanitizer)
@@ -99,16 +108,20 @@ static std::shared_ptr<Application> InitApp()
 
 
     // 全局协议交互详情订阅器
-    std::shared_ptr<ProtocolInteractionHub> hub = std::make_shared<ProtocolInteractionHub>();
+    std::shared_ptr<InteractionInstantSink> hub = std::make_shared<InteractionInstantSink>();
 
     auto publisher = InitInteractionPublisher({hub});
     publisher->start();
     
+    const auto history=InitHistory(projSvc);
+
     // 全局运行态管理器
     const size_t runtime_loop_capacity = *(APP_CONFIG_VARS_WORK_RUNTIME(loop_capacity)->value());
 
-    std::shared_ptr<RuntimeControllerInterface> runtime_controller = std::make_shared<ProjectRuntimeManager>(projSvc, protocSvc, publisher, runtime_loop_capacity);
+    auto runtime_controller = std::make_shared<ProjectRuntimeManager>(projSvc, protocSvc, publisher, runtime_loop_capacity);
 
+
+    runtime_controller->attachHistory(history.service,history.capture);
 
     // 需要将app句柄放到Handler中
     static std::shared_ptr<ProtocolHandler> protocHdl;
@@ -116,12 +129,14 @@ static std::shared_ptr<Application> InitApp()
     static std::shared_ptr<AuthHandler> authHdl;
     static std::shared_ptr<UserHandler> userHdl;
     static std::shared_ptr<ProtocolInteractionHandler> interHdl;
+    static std::shared_ptr<InteractionHistoryHandler> historyHdl;
 
     protocHdl = std::make_shared<ProtocolHandler>(protocSvc, projSvc, runtime_controller);
     projHdl = std::make_shared<ProjectHandler>(projSvc, protocSvc,runtime_controller);
     authHdl = std::make_shared<AuthHandler>(authSvc);
     userHdl = std::make_shared<UserHandler>(userSvc);
     interHdl = std::make_shared<ProtocolInteractionHandler>(protocSvc, runtime_controller, hub);
+    historyHdl=std::make_shared<InteractionHistoryHandler>(history.service);
 
     //需要给运行态增加live清理回调
     runtime_controller->setInteractionCleanUpCallBack(std::bind(&ProtocolInteractionHandler::cleanupLive, interHdl, std::placeholders::_1, std::placeholders::_2));
@@ -131,8 +146,16 @@ static std::shared_ptr<Application> InitApp()
         protocHdl.get(), 
         authHdl.get(), 
         userHdl.get(), 
-        interHdl.get());
+        interHdl.get(),historyHdl.get());
 
+    server->Get("/health/live",[](TcpConnectionPtr,HttpContextPtr context) {
+        context->response()->setVersion(Version::kHttp11); context->response()->setStateCode(200);
+        context->response()->setJson({{"live",true}});
+    });
+    server->Get("/health/ready",[service=history.service](TcpConnectionPtr,HttpContextPtr context) {
+        context->response()->setVersion(Version::kHttp11); context->response()->setStateCode(200);
+        context->response()->setJson({{"ready",true},{"degraded",service->degraded()}});
+    });
     server->setAuthCallback([authSvc](HttpContextPtr ctx) {
         const std::string path = ctx->request()->path();
 
@@ -147,6 +170,8 @@ static std::shared_ptr<Application> InitApp()
             "/js/auth.js",
             "/js/login.js",
             "/auth/login",
+            "/health/live",
+            "/health/ready",
         };
 
         bool is_login_asset = false;
@@ -222,6 +247,12 @@ void setup_asan_report()
 
 int main(int argc, char* argv[])
 {
+    // 在创建 worker 前屏蔽终止信号，通过主 loop 的 signalfd 发起有序收尾。
+    sigset_t termination_signals; sigemptyset(&termination_signals);
+    sigaddset(&termination_signals,SIGTERM); sigaddset(&termination_signals,SIGINT);
+    if(::pthread_sigmask(SIG_BLOCK,&termination_signals,nullptr)!=0) { return 1; }
+    const int signal_fd=::signalfd(-1,&termination_signals,SFD_NONBLOCK|SFD_CLOEXEC);
+    if(signal_fd<0) { return 1; }
     std::shared_ptr<Application> app = nullptr;
     std::shared_ptr<kit_muduo::http::HttpServer> server = nullptr;
 
@@ -243,7 +274,21 @@ int main(int argc, char* argv[])
 
 
     server = app->server();
+    kit_muduo::Channel signal_channel(&loop,signal_fd);
+    std::thread shutdown_thread;
+    std::atomic_bool stopping{false};
+    signal_channel.setReadCallback([&](TimeStamp) {
+        signalfd_siginfo signal{};
+        if(::read(signal_fd,&signal,sizeof(signal))!=sizeof(signal) || stopping.exchange(true)) { return; }
+        shutdown_thread=std::thread([app] {
+            app->shutdown();
+            loop.queueInLoop([] { loop.quit(); });
+        });
+    });
+    signal_channel.enableReading();
     server->start();
     loop.loop();
+    if(shutdown_thread.joinable()) { shutdown_thread.join(); }
+    signal_channel.disableAll(); signal_channel.remove(); ::close(signal_fd);
     return 0;
 }

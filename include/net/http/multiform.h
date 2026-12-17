@@ -10,6 +10,7 @@
 #define __KIT_MULTIFORM_H__
 
 #include "net/http/http_content.h"
+#include "base/shared_bytes.h"
 
 #include <stdexcept>
 #include <type_traits>
@@ -81,6 +82,13 @@ public:
     }
 };
 
+struct FormPartLayout
+{
+    FormPart metadata;
+    uint64_t body_offset{0};
+    uint64_t body_length{0};
+};
+
 class MultiForm;
 
 namespace detail {
@@ -113,6 +121,10 @@ public:
 
     /// @brief 按 multipart/form-data 线格式序列化，返回不含 HTTP 头的 body
     std::vector<uint8_t> serialize(const std::string& boundary) const;
+
+    /// @brief 与 parse 共用边界扫描；只复制有界 part 头，不复制 body。
+    static std::vector<FormPartLayout> ParseLayout(const SharedByteRanges& body,
+        const std::string& boundary);
 
     static MultiForm parse(const uint8_t *data, size_t len, std::string boundary);
 

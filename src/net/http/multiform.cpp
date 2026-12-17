@@ -121,14 +121,16 @@ std::string ToLower(std::string s)
 }
 
 
-const uint8_t* SkipCrlf(const uint8_t* p, const uint8_t* end)
+template<typename Iterator>
+Iterator SkipCrlf(Iterator p, Iterator end)
 {
     if(p < end && static_cast<char>(*p) == '\r') ++p;
     if(p < end && static_cast<char>(*p) == '\n') ++p;
     return p;
 }
 
-const uint8_t* SkipBoundarySuffix(const uint8_t* p, const uint8_t* end, bool& is_final)
+template<typename Iterator>
+Iterator SkipBoundarySuffix(Iterator p, Iterator end, bool& is_final)
 {
     while(p < end && (*p == ' ' || *p == '\t'))
     {
@@ -136,7 +138,7 @@ const uint8_t* SkipBoundarySuffix(const uint8_t* p, const uint8_t* end, bool& is
     }
 
     is_final = false;
-    if(p + 1 < end && p[0] == '-' && p[1] == '-')
+    if(end - p >= 2 && p[0] == '-' && p[1] == '-')
     {
         is_final = true;
         p += 2;
@@ -445,25 +447,18 @@ const FormPart& MultiForm::at(const std::string &name) const
     return list.front();
 }
 
-MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
+namespace {
+template<typename Iterator, typename Visitor>
+void ForEachMultipartPart(Iterator begin, Iterator end, const std::string& boundary, Visitor visitor)
 {
-    if(data == nullptr || 0 == len)
-    {
-        throw MultiFormException("multipart data is null");
-    }
-
-    if(boundary.empty())
-    {
-        throw MultiFormException("multipart boundary missing");
-    }
-
+    if(boundary.empty() || boundary.size() > 200)
+    { throw MultiFormException("invalid multipart boundary"); }
     const std::string boundary_line = "--" + boundary;
     const size_t boundary_line_len = boundary_line.size();
 
-    const uint8_t* p = data;
-    const uint8_t* const end = data + len;
+    Iterator p = begin;
 
-    const uint8_t* first = std::search(
+    Iterator first = std::search(
         p, end,
         boundary_line.data(),
         boundary_line.data() + boundary_line_len);
@@ -479,7 +474,7 @@ MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
     p = SkipBoundarySuffix(p, end, is_final);
     if(is_final)
     {
-        return MultiForm{};
+        return;
     }
 
     const std::string marker = "\n" + boundary_line;
@@ -489,13 +484,12 @@ MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
         return c == '\r' || c == '\n' || c == '-' || c == ' ' || c == '\t';
     };
 
-    MultiForm form;
 
     while(p < end)
     {
-        const uint8_t* body_start = p;
-        const uint8_t* next = nullptr;
-        const uint8_t* scan = p;
+        Iterator body_start = p;
+        Iterator next = end;
+        Iterator scan = p;
 
         while(true)
         {
@@ -504,11 +498,11 @@ MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
                 marker.c_str() + marker_len);
             if(scan == end)
             {
-                next = nullptr;
+                next = end;
                 break;
             }
 
-            const uint8_t* after = scan + marker_len;
+            Iterator after = scan + marker_len;
             if(after >= end || is_valid_boundary_suffix_char(*after))
             {
                 next = scan;
@@ -518,7 +512,7 @@ MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
             ++scan;
         }
 
-        if(next == nullptr)
+        if(next == end)
         {
             throw MultiFormException("multiform parse error! 'boundary' not complete!");
         }
@@ -529,7 +523,7 @@ MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
             --body_len;
         }
 
-        form.addPart(ParsePart(body_start, body_len));
+        visitor(body_start, body_start + body_len);
 
         p = next + marker_len;
         p = SkipBoundarySuffix(p, end, is_final);
@@ -539,7 +533,44 @@ MultiForm MultiForm::parse(const uint8_t *data, size_t len,std::string boundary)
         }
     }
 
+    if(!is_final) { throw MultiFormException("multipart final boundary missing"); }
+}
+} // namespace
+
+MultiForm MultiForm::parse(const uint8_t *data, size_t len, std::string boundary)
+{
+    if(!data || !len) { throw MultiFormException("multipart data is null"); }
+    MultiForm form;
+    ForEachMultipartPart(data, data + len, boundary, [&](const uint8_t* first, const uint8_t* last) {
+        form.addPart(ParsePart(first, last - first));
+    });
     return form;
+}
+
+std::vector<FormPartLayout> MultiForm::ParseLayout(const SharedByteRanges& body, const std::string& boundary)
+{
+    std::vector<FormPartLayout> parts;
+    ForEachMultipartPart(body.begin(), body.end(), boundary, [&](auto first, auto last) {
+        if(parts.size() >= 1024) { throw MultiFormException("too many multipart parts"); }
+        // header 分隔符最多扫描 32 KiB，避免错误输入把整个 body 当 header 复制。
+        const auto header_end = first + std::min<ptrdiff_t>(last - first, 32 * 1024);
+        auto sep = std::search(first, header_end, kHeaderSepCRLF, kHeaderSepCRLF + 4);
+        size_t separator_length = 4;
+        if(sep == header_end)
+        {
+            sep = std::search(first, header_end, kHeaderSepLF, kHeaderSepLF + 2);
+            separator_length = 2;
+        }
+        if(sep == header_end) { throw MultiFormException("multipart part header invalid or too large"); }
+        const auto payload = sep + separator_length;
+        const std::vector<uint8_t> headers(first, payload);
+        FormPartLayout layout;
+        layout.metadata = ParsePart(headers.data(), headers.size());
+        layout.body_offset = payload - body.begin();
+        layout.body_length = last - payload;
+        parts.push_back(std::move(layout));
+    });
+    return parts;
 }
 
 void MultiForm::addPart(FormPart part)

@@ -33,6 +33,11 @@ SqliteOrmLease::SqliteOrmLease(SqliteOrmPool *pool,
     
 }
 
+sqlite3* SqliteOrmLease::nativeHandle() const noexcept
+{
+    return pool_->slots_[slot_index_].native;
+}
+
 SqliteOrmLease::~SqliteOrmLease()
 {
     release();
@@ -173,6 +178,7 @@ SqliteOrmPool::SqliteOrmPool(SqliteOrmPoolConfig config)
     for(size_t i = 0;i < capacity_;++i)
     {
         slots_[i].db = std::make_unique<SqliteOrmType>(SQLITE_ORM_TABLE_INIT_DEF(config_.path));
+        slots_[i].db->on_open = [this, i](sqlite3* handle) { slots_[i].native = handle; };
         InitStorageParam(*slots_[i].db, config_.sync_schema && 0 == i);
     }
 

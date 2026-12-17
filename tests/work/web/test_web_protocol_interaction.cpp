@@ -460,8 +460,7 @@ InteractionRecord MakeAttachmentRecord(uint64_t seq,
     record.response.body.attachments.push_back(ref);
     record.binary_sidecars.push_back(BinarySidecar{
         .attachment_ref = ref,
-        .bytes = std::make_shared<const std::vector<uint8_t>>(
-            attachment_bytes, 0xAB),
+        .bytes = kit_muduo::SharedByteRanges::FromBytes(std::vector<uint8_t>(attachment_bytes, 0xAB)),
     });
     return record;
 }
@@ -628,7 +627,7 @@ struct InteractionWsFixture
     std::unique_ptr<AuthService> auth_service;
     kit_dao::UserSession auth_session;
     std::string session_cookie;
-    std::shared_ptr<ProtocolInteractionHub> hub;
+    std::shared_ptr<InteractionInstantSink> hub;
     std::unique_ptr<RuntimeLoopPool> runtime_pool;
     std::shared_ptr<RuntimeLease> runtime_lease;
     std::shared_ptr<CatchUpProtocolItem> protocol_item;
@@ -638,14 +637,14 @@ struct InteractionWsFixture
     WebSocketSessionPtr session;
 
     explicit InteractionWsFixture(
-        std::shared_ptr<ProtocolInteractionHub> shared_hub = nullptr,
+        std::shared_ptr<InteractionInstantSink> shared_hub = nullptr,
         std::shared_ptr<CatchUpProjectServer> shared_server = nullptr,
         InteractionLiveConfig live_config = {})
         : loop_thread(nullptr, "interaction-ws-test-loop")
         , protocol_svc(std::make_shared<NiceMock<MockProtocolSvc>>())
         , user_repo(std::make_shared<NiceMock<MockUserRepo>>())
         , session_repo(std::make_shared<NiceMock<MockSessionRepo>>())
-        , hub(shared_hub ? std::move(shared_hub) : std::make_shared<ProtocolInteractionHub>())
+        , hub(shared_hub ? std::move(shared_hub) : std::make_shared<InteractionInstantSink>())
         , runtime_pool(nullptr)
         , runtime_lease(nullptr)
         , protocol_item(nullptr)
@@ -1101,7 +1100,7 @@ TEST(TestWebProtocolInteraction, InteractionAttachmentSendsJsonThenBinaryFrame)
     record.request.body.attachments.push_back(ref);
     record.binary_sidecars.push_back(BinarySidecar{
         .attachment_ref = ref,
-        .bytes = std::make_shared<const std::vector<uint8_t>>(attachment_bytes),
+        .bytes = kit_muduo::SharedByteRanges::FromBytes(attachment_bytes),
     });
 
     f.Publish(std::move(record));
@@ -1396,7 +1395,7 @@ TEST(TestWebProtocolInteraction, TcpDisconnectUnsubscribesLiveSession)
  */
 TEST(TestWebProtocolInteraction, MultipleConnectionsKeepPauseAndCloseIsolated)
 {
-    auto shared_hub = std::make_shared<ProtocolInteractionHub>();
+    auto shared_hub = std::make_shared<InteractionInstantSink>();
     InteractionWsFixture a(shared_hub);
     InteractionWsFixture b(shared_hub, a.project_server);
 

@@ -71,10 +71,10 @@ int32_t CreateTimerFd();
 void DelSpaceHelper(std::string &str);
 
 /**
- * @brief 生成UUID
+ * @brief 生成UUID V4 版本字符串
  * @return std::string 
  */
-std::string GenerateUuid();
+std::string GenerateUuidV4();
 
 
 /**
@@ -82,6 +82,8 @@ std::string GenerateUuid();
  * @param data 
  * @return std::string 
  */
+class SharedByteRanges;
+std::string Sha1BytesBase64Helper(const SharedByteRanges& data);
 std::string Sha1BytesBase64Helper(const std::vector<uint8_t> &data);
 
 std::string Sha1BytesBase64Helper(const std::vector<char> &data);
@@ -184,5 +186,24 @@ uint32_t CalcCrc32(const unsigned char *buf, uint32_t len);
  * @return uint32_t CRC32 校验值
  */
 uint32_t CalcCrc32_2(const unsigned char *buf, uint32_t len);
+
+/**
+ * @brief 生成 UUIDv7 字符串（RFC 9562）
+ *
+ * 布局：48bit unix_ts_ms | 4bit ver=7 | 12bit rand_a | 2bit var=0b10 | 62bit rand_b
+ * 输出固定 36 字符小写 canonical 格式，同毫秒内不保证严格递增，但保证并发唯一。
+ * 固定小写 canonical 使字典序与时间序一致，可直接用于复合游标的二级排序。
+ *
+ * @return std::string
+ */
+std::string GenerateUuidV7();
+
+/**
+ * @brief 校验字符串是否为合法的小写 canonical UUID
+ * @param value
+ * @return true 合法
+ */
+bool IsCanonicalUuid(const std::string& value);
+
 } // namespace kit
 #endif

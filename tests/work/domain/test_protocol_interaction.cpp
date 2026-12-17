@@ -197,6 +197,16 @@ private:
     std::atomic_int publish_count_{0};
 };
 
+// 仅测试夹具：构造带实际头部的 wire；生产捕获来自 parser 的消费字节。
+void SetCaptureBody(InteractionSideCapture& side, std::vector<uint8_t> body)
+{
+    std::vector<uint8_t> wire(side.head_text.begin(), side.head_text.end());
+    side.body_ranges.clear(); side.body_size = body.size();
+    if(!body.empty()) { side.body_ranges.push_back({wire.size(), body.size()}); }
+    wire.insert(wire.end(), body.begin(), body.end());
+    side.wire_bytes = kit_muduo::FreezeSharedBytes(std::move(wire));
+}
+
 ProtocolInteractionObservation MakeHttpObservation(
     int64_t project_id,
     int64_t protocol_id,
@@ -218,7 +228,7 @@ ProtocolInteractionObservation MakeHttpObservation(
     };
     obs.request.head_text = "POST " + path + " HTTP/1.1\r\n"
         "Content-Type: application/json\r\n\r\n";
-    obs.request.body_bytes = Bytes(request_body);
+    SetCaptureBody(obs.request, Bytes(request_body));
     obs.request.expect_body_type = ProtocolBodyType::kJson;
     obs.request.content_meta = kit_muduo::http::ParseHttpContentType("application/json");
     obs.response.meta = {
@@ -226,7 +236,7 @@ ProtocolInteractionObservation MakeHttpObservation(
     };
     obs.response.head_text = "HTTP/1.1 200 OK\r\n"
         "Content-Type: application/json\r\n\r\n";
-    obs.response.body_bytes = Bytes(response_body);
+    SetCaptureBody(obs.response, Bytes(response_body));
     obs.response.expect_body_type = ProtocolBodyType::kJson;
     obs.response.content_meta = kit_muduo::http::ParseHttpContentType("application/json");
     return obs;
@@ -308,7 +318,7 @@ TEST(TestProtocolInteraction, ProtocolRecordJsonContainsContractFieldsAndOmitsPr
 
     record.binary_sidecars.push_back(BinarySidecar{
         .attachment_ref = InteractionAttachmentRef{.attachment_id = "private"},
-        .bytes = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{1, 2, 3}),
+        .bytes = kit_muduo::SharedByteRanges::FromBytes(std::vector<uint8_t>{1, 2, 3}),
     });
 
     nlohmann::json json = record;
@@ -576,7 +586,7 @@ TEST(TestProtocolInteraction, HttpImageBodyBuildsAttachmentAndSidecarBytes)
     ASSERT_EQ(sidecars.size(), 1);
     EXPECT_EQ(sidecars.front().attachment_ref.attachment_id, ref.attachment_id);
     ASSERT_NE(sidecars.front().bytes, nullptr);
-    EXPECT_EQ(*sidecars.front().bytes, data);
+    EXPECT_EQ(sidecars.front().bytes->Prefix(sidecars.front().bytes->size()), data);
 }
 
 /**
@@ -643,7 +653,7 @@ TEST(TestProtocolInteraction, MultipartBodySplitsTextAndBinaryParts)
     ASSERT_EQ(sidecars.size(), 1U);
     EXPECT_EQ(sidecars.front().attachment_ref.attachment_id, image_ref->attachment_id);
     ASSERT_NE(sidecars.front().bytes, nullptr);
-    EXPECT_EQ(*sidecars.front().bytes, (std::vector<uint8_t>{0x89, 'P', 'N', 'G'}));
+    EXPECT_EQ(sidecars.front().bytes->Prefix(sidecars.front().bytes->size()), (std::vector<uint8_t>{0x89, 'P', 'N', 'G'}));
 }
 
 /**
@@ -768,6 +778,11 @@ TEST(TestProtocolInteraction, RawPacketCapturesHexPrefixAndSerializesWhenPresent
 
 namespace {
 
+size_t CacheBytes(size_t logical)
+{
+    return kit_muduo::SharedByteRanges::FromBytes(std::vector<uint8_t>(logical))->retainedBytes();
+}
+
 InteractionRecord MakeCachedRecord(
     const std::shared_ptr<InteractionRecordCache> &cache,
     size_t sidecar_bytes = 0)
@@ -790,8 +805,7 @@ InteractionRecord MakeCachedRecord(
         record.response.body.attachments.push_back(ref);
         record.binary_sidecars.push_back(BinarySidecar{
             .attachment_ref = ref,
-            .bytes = std::make_shared<const std::vector<uint8_t>>(
-                sidecar_bytes, 0xAB),
+            .bytes = kit_muduo::SharedByteRanges::FromBytes(std::vector<uint8_t>(sidecar_bytes, 0xAB)),
         });
     }
 
@@ -848,7 +862,7 @@ TEST(TestProtocolInteraction, InteractionCacheKeepsTwentyNewestMetadataRecords)
  *   大块内存；核心风险是边界判断把“刚好等于上限”误当成超限。
  *
  * 输入示例：
- *   max_sidecar_bytes=8，追加两个 4-byte sidecar record。
+ *   max_sidecar_bytes=2*CacheBytes(4)（含视图容量），追加两个 4-byte sidecar record。
  *
  * 事件或线程时序：
  *   append(4) -> append(4) -> 读取 retainedSidecarBytes。
@@ -857,20 +871,20 @@ TEST(TestProtocolInteraction, InteractionCacheKeepsTwentyNewestMetadataRecords)
  *   总 sidecar 正好达到上限时不发生字节淘汰，两个 record 都保留。
  *
  * 关键断言：
- *   retainedSidecarBytes==8、recordCount==2、byteEvictionCount==0。
+ *   retainedSidecarBytes==2*CacheBytes(4)、recordCount==2、byteEvictionCount==0。
  */
 TEST(TestProtocolInteraction, InteractionCacheAcceptsExactSidecarByteLimit)
 {
     auto cache = std::make_shared<InteractionRecordCache>(
         InteractionRecordCacheKey{InteractionScope::kProtocol, 1, 12},
-        InteractionRecordCacheConfig{.max_records = 20, .max_sidecar_bytes = 8});
+        InteractionRecordCacheConfig{.max_records = 20, .max_sidecar_bytes = 2 * CacheBytes(4)});
 
     auto first = MakeCachedRecord(cache, 4);
     auto second = MakeCachedRecord(cache, 4);
     ASSERT_TRUE(cache->tryAppend(first));
     ASSERT_TRUE(cache->tryAppend(second));
 
-    EXPECT_EQ(cache->retainedSidecarBytes(), 8U);
+    EXPECT_EQ(cache->retainedSidecarBytes(), 2 * CacheBytes(4));
     EXPECT_EQ(cache->recordCount(), 2U);
     EXPECT_EQ(cache->byteEvictionCount(), 0U);
 }
@@ -881,22 +895,22 @@ TEST(TestProtocolInteraction, InteractionCacheAcceptsExactSidecarByteLimit)
  *   而不是拒绝新 record 或突破字节上限。
  *
  * 输入示例：
- *   max_sidecar_bytes=8，依次追加 4-byte、4-byte、1-byte sidecar。
+ *   max_sidecar_bytes=2*CacheBytes(4)（含视图容量），依次追加 4-byte、4-byte、1-byte sidecar。
  *
  * 事件或线程时序：
  *   [seq1=4, seq2=4] -> append(seq3=1) -> evict seq1。
  *
  * 预期结果：
- *   cache 保留 seq2、seq3，总 sidecar 为 5 bytes。
+ *   cache 保留 seq2、seq3，总保留量为 CacheBytes(4)+CacheBytes(1)。
  *
  * 关键断言：
- *   byteEvictionCount==1、retainedSidecarBytes==5、快照首尾序号为 2/3。
+ *   byteEvictionCount==1、retainedSidecarBytes==CacheBytes(4)+CacheBytes(1)、快照首尾序号为 2/3。
  */
 TEST(TestProtocolInteraction, InteractionCacheEvictsOldestRecordWhenByteBudgetIsExceeded)
 {
     auto cache = std::make_shared<InteractionRecordCache>(
         InteractionRecordCacheKey{InteractionScope::kProtocol, 1, 12},
-        InteractionRecordCacheConfig{.max_records = 20, .max_sidecar_bytes = 8});
+        InteractionRecordCacheConfig{.max_records = 20, .max_sidecar_bytes = 2 * CacheBytes(4)});
 
     auto first = MakeCachedRecord(cache, 4);
     auto second = MakeCachedRecord(cache, 4);
@@ -905,7 +919,7 @@ TEST(TestProtocolInteraction, InteractionCacheEvictsOldestRecordWhenByteBudgetIs
     ASSERT_TRUE(cache->tryAppend(second));
     ASSERT_TRUE(cache->tryAppend(third));
 
-    EXPECT_EQ(cache->retainedSidecarBytes(), 5U);
+    EXPECT_EQ(cache->retainedSidecarBytes(), CacheBytes(4) + CacheBytes(1));
     EXPECT_EQ(cache->recordCount(), 2U);
     EXPECT_EQ(cache->byteEvictionCount(), 1U);
 
@@ -980,11 +994,11 @@ TEST(TestProtocolInteraction, InteractionCacheCloseReleasesRecordsAndRejectsAppe
 {
     auto cache = std::make_shared<InteractionRecordCache>(
         InteractionRecordCacheKey{InteractionScope::kProtocol, 1, 12},
-        InteractionRecordCacheConfig{.max_records = 20, .max_sidecar_bytes = 8});
+        InteractionRecordCacheConfig{.max_records = 20, .max_sidecar_bytes = 2 * CacheBytes(4)});
     auto first = MakeCachedRecord(cache, 4);
     ASSERT_TRUE(cache->tryAppend(first));
     ASSERT_EQ(cache->recordCount(), 1U);
-    ASSERT_EQ(cache->retainedSidecarBytes(), 4U);
+    ASSERT_EQ(cache->retainedSidecarBytes(), CacheBytes(4));
 
     cache->close();
 
@@ -1017,7 +1031,7 @@ TEST(TestProtocolInteraction, InteractionCacheCloseReleasesRecordsAndRejectsAppe
  */
 TEST(TestProtocolInteraction, HubOnlyPushesMatchingProtocolRecordsAfterSubscribe)
 {
-    ProtocolInteractionHub hub;
+    InteractionInstantSink hub;
     auto protocol_cache = std::make_shared<InteractionRecordCache>(
         InteractionRecordCacheKey{InteractionScope::kProtocol, 1, 12});
     auto project_cache = std::make_shared<InteractionRecordCache>(
@@ -1079,7 +1093,7 @@ TEST(TestProtocolInteraction, HubOnlyPushesMatchingProtocolRecordsAfterSubscribe
  */
 TEST(TestProtocolInteraction, HubProjectNoticeRequiresOptInAndUnsubscribeStopsDelivery)
 {
-    ProtocolInteractionHub hub;
+    InteractionInstantSink hub;
     auto protocol_cache = std::make_shared<InteractionRecordCache>(
         InteractionRecordCacheKey{InteractionScope::kProtocol, 1, 12});
     auto project_cache = std::make_shared<InteractionRecordCache>(
@@ -1167,14 +1181,14 @@ TEST(TestProtocolInteraction, PublisherBuildsProtocolRecordAndDeliversToSink)
         {"path", "/api/create"},
     };
     obs.request.head_text = "POST /api/create HTTP/1.1\r\nContent-Type: application/json\r\n\r\n";
-    obs.request.body_bytes = Bytes(R"({"ok":true})");
+    SetCaptureBody(obs.request, Bytes(R"({"ok":true})"));
     obs.request.expect_body_type = ProtocolBodyType::kJson;
     obs.request.content_meta = kit_muduo::http::ParseHttpContentType("application/json");
     obs.response.meta = {
         {"status_code", 200},
     };
     obs.response.head_text = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n";
-    obs.response.body_bytes = Bytes("ok");
+    SetCaptureBody(obs.response, Bytes("ok"));
     obs.response.expect_body_type = ProtocolBodyType::kText;
     obs.response.content_meta = kit_muduo::http::ParseHttpContentType("text/plain");
     BindObservationToCache(obs, cache);
@@ -1249,7 +1263,8 @@ TEST(TestProtocolInteraction, PublisherNormalizesProjectNoticeProtocolIdAndRawPa
         {"method", "GET"},
         {"path", "/missing"},
     };
-    obs.request.raw_bytes = std::vector<uint8_t>{'B', 'A', 'D', 0x01};
+    obs.request.wire_bytes = kit_muduo::FreezeSharedBytes(std::vector<uint8_t>{'B', 'A', 'D', 0x01});
+    obs.request.wire_error_sample = true;
     BindObservationToCache(obs, cache);
 
     publisher.publish(std::move(obs));
@@ -1279,17 +1294,17 @@ TEST(TestProtocolInteraction, PublisherNormalizesProjectNoticeProtocolIdAndRawPa
  * 测试思路：
  * 1. Publisher 是运行态异步发布管道，队列满时必须丢弃新 observation，而不是阻塞协议响应线程。
  * 2. 构造 queue_capacity=2，并让 sink 阻塞第一条记录，使 worker 暂时不能继续消费队列。
- * 3. 再连续 publish 三条 observation，第二、第三条进入队列，第四条触发队列满被丢弃。
- * 4. 放开 sink 后只应投递前三条记录，CurrentSeq 也只能推进到 3，避免丢弃数据错误占用 seq。
+ * 3. 再连续 publish 三条 observation，第二条进入队列，第三和第四条因在途计数触发队列满被丢弃。
+ * 4. 放开 sink 后只应投递前两条记录，CurrentSeq 也只能推进到 2，避免丢弃数据错误占用 seq。
  *
  * 示例：
  *
  *   queue_capacity=2, worker blocked in sink("/first")
  *        + publish(path="/second")  -> queued
- *        + publish(path="/third")   -> queued
+ *        + publish(path="/third")   -> dropped (first 仍在途)
  *        + publish(path="/dropped") -> dropped
  *        v
- *   unblock sink -> sink 只收到 "/first"、"/second" 和 "/third"
+ *   unblock sink -> sink 只收到 "/first" 和 "/second"
  */
 TEST(TestProtocolInteraction, PublisherDropsObservationWhenQueueFullWithoutAdvancingSeq)
 {
@@ -1312,7 +1327,7 @@ TEST(TestProtocolInteraction, PublisherDropsObservationWhenQueueFullWithoutAdvan
     first.peer_addr = "127.0.0.1:53003";
     first.result = InteractionResult::kMatched;
     first.request.meta = {{"path", "/first"}};
-    first.request.body_bytes = Bytes("first");
+    SetCaptureBody(first.request, Bytes("first"));
     first.request.expect_body_type = ProtocolBodyType::kText;
     first.request.content_meta = kit_muduo::http::ParseHttpContentType("text/plain");
     BindObservationToCache(first, cache);
@@ -1320,17 +1335,17 @@ TEST(TestProtocolInteraction, PublisherDropsObservationWhenQueueFullWithoutAdvan
     ProtocolInteractionObservation second = first;
     second.time_ms = 1780000000400;
     second.request.meta = {{"path", "/second"}};
-    second.request.body_bytes = Bytes("second");
+    SetCaptureBody(second.request, Bytes("second"));
 
     ProtocolInteractionObservation third = first;
     third.time_ms = 1780000000500;
     third.request.meta = {{"path", "/third"}};
-    third.request.body_bytes = Bytes("third");
+    SetCaptureBody(third.request, Bytes("third"));
 
     ProtocolInteractionObservation dropped = first;
     dropped.time_ms = 1780000000600;
     dropped.request.meta = {{"path", "/dropped"}};
-    dropped.request.body_bytes = Bytes("dropped");
+    SetCaptureBody(dropped.request, Bytes("dropped"));
 
     publisher.start();
 
@@ -1341,20 +1356,17 @@ TEST(TestProtocolInteraction, PublisherDropsObservationWhenQueueFullWithoutAdvan
     publisher.publish(std::move(dropped));
 
     sink->Unblock();
-    ASSERT_TRUE(sink->WaitForRecordCount(3));
+    ASSERT_TRUE(sink->WaitForRecordCount(2));
     publisher.stop();
 
     const auto records = sink->Records();
-    ASSERT_EQ(records.size(), 3U);
+    ASSERT_EQ(records.size(), 2U);
     EXPECT_EQ(records[0].seq, 1U);
     EXPECT_EQ(records[0].request.meta["path"], "/first");
     EXPECT_EQ(records[0].request.body.text, "first");
     EXPECT_EQ(records[1].seq, 2U);
     EXPECT_EQ(records[1].request.meta["path"], "/second");
     EXPECT_EQ(records[1].request.body.text, "second");
-    EXPECT_EQ(records[2].seq, 3U);
-    EXPECT_EQ(records[2].request.meta["path"], "/third");
-    EXPECT_EQ(records[2].request.body.text, "third");
 }
 
 /**
@@ -1706,7 +1718,7 @@ TEST(TestProtocolInteraction, HttpBinaryMediaTypesBuildExpectedAttachmentKinds)
         EXPECT_TRUE(body.attachments.front().binary_available);
         ASSERT_EQ(sidecars.size(), 1U);
         ASSERT_NE(sidecars.front().bytes, nullptr);
-        EXPECT_EQ(*sidecars.front().bytes, data);
+        EXPECT_EQ(sidecars.front().bytes->Prefix(sidecars.front().bytes->size()), data);
     }
 }
 
@@ -1817,12 +1829,12 @@ TEST(TestProtocolInteraction, PublisherBuildsHttpBinaryBodySidecarsFromObservati
     obs.result = InteractionResult::kMatched;
     obs.request.meta = {{"method", "POST"}, {"path", "/upload"}};
     obs.request.head_text = "POST /upload HTTP/1.1\r\nContent-Type: image/png\r\n\r\n";
-    obs.request.body_bytes = std::vector<uint8_t>{0x89, 'P', 'N', 'G'};
+    SetCaptureBody(obs.request, std::vector<uint8_t>{0x89, 'P', 'N', 'G'});
     obs.request.expect_body_type = ProtocolBodyType::kBinary;
     obs.request.content_meta = kit_muduo::http::ParseHttpContentType("image/png");
     obs.response.meta = {{"status_code", 200}};
     obs.response.head_text = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n\r\n";
-    obs.response.body_bytes = std::vector<uint8_t>{'P', 'K', 0x03, 0x04};
+    SetCaptureBody(obs.response, std::vector<uint8_t>{'P', 'K', 0x03, 0x04});
     obs.response.expect_body_type = ProtocolBodyType::kBinary;
     obs.response.content_meta = kit_muduo::http::ParseHttpContentType("application/zip");
     BindObservationToCache(obs, cache);
@@ -1846,6 +1858,43 @@ TEST(TestProtocolInteraction, PublisherBuildsHttpBinaryBodySidecarsFromObservati
     ASSERT_EQ(record.binary_sidecars.size(), 2U);
     ASSERT_NE(record.binary_sidecars[0].bytes, nullptr);
     ASSERT_NE(record.binary_sidecars[1].bytes, nullptr);
-    EXPECT_EQ(*record.binary_sidecars[0].bytes, (std::vector<uint8_t>{0x89, 'P', 'N', 'G'}));
-    EXPECT_EQ(*record.binary_sidecars[1].bytes, (std::vector<uint8_t>{'P', 'K', 0x03, 0x04}));
+    EXPECT_EQ(record.binary_sidecars[0].bytes->Prefix(record.binary_sidecars[0].bytes->size()), (std::vector<uint8_t>{0x89, 'P', 'N', 'G'}));
+    EXPECT_EQ(record.binary_sidecars[1].bytes->Prefix(record.binary_sidecars[1].bytes->size()), (std::vector<uint8_t>{'P', 'K', 0x03, 0x04}));
+}
+
+
+// 思路：实时队列与历史队列独立受 retained 容量限制，worker 在途记录仍占用预算。
+// 示例：3 字节 body 的 vector reserve 8192，预算仅容纳一条；阻塞首条时第二条被拒绝。
+TEST(TestProtocolInteraction, PublisherRetainedByteBudgetIncludesInflightOwnerCapacity)
+{
+    auto sink=std::make_shared<BlockingInteractionSink>();
+    auto cache=MakeProtocolCache();
+    auto first=MakeHttpObservation(1,12,"/first"); BindObservationToCache(first,cache);
+    std::vector<uint8_t> wire{'a','b','c'}; wire.reserve(8192);
+    first.request.wire_bytes=kit_muduo::FreezeSharedBytes(std::move(wire));
+    first.request.body_ranges={{0,3}}; first.request.body_size=3;
+    const auto budget=RetainedObservationBytes(first);
+    auto second=first;
+    ProtocolInteractionPublisherConfig config; config.queue_capacity=4; config.queue_max_bytes=budget;
+    ProtocolInteractionPublisher publisher({sink},config); publisher.start();
+    publisher.publish(std::move(first));
+    if(!sink->WaitForRecordCount(1)) { sink->Unblock(); FAIL() << "worker did not reach sink"; }
+    EXPECT_EQ(publisher.queuedRecords(),1U); EXPECT_EQ(publisher.queuedBytes(),budget);
+    publisher.publish(second);
+    EXPECT_EQ(publisher.queuedRecords(),1U); EXPECT_EQ(publisher.queuedBytes(),budget);
+    sink->Unblock(); publisher.stop();
+    EXPECT_EQ(sink->Records().size(),1U); EXPECT_EQ(publisher.queuedRecords(),0U); EXPECT_EQ(publisher.queuedBytes(),0U);
+}
+
+// 思路：两个附件指向同一大 wire，只计一次 owner 容量；view/ranges 自身仍分别计入。
+// 示例：8 KiB owner 的两个 1 字节切片，缓存预算按 owner 一次和两个视图索引计算。
+TEST(TestProtocolInteraction, CacheCountsSharedOwnerOnceAndRetainsViewMetadata)
+{
+    std::vector<uint8_t> bytes(8); bytes.reserve(8192);
+    auto owner=kit_muduo::FreezeSharedBytes(std::move(bytes));
+    auto first=std::make_shared<const kit_muduo::SharedByteRanges>(owner,std::vector<kit_muduo::ByteRange>{{0,1}});
+    auto second=std::make_shared<const kit_muduo::SharedByteRanges>(owner,std::vector<kit_muduo::ByteRange>{{7,1}});
+    InteractionRecord record; record.binary_sidecars={{InteractionAttachmentRef{},first},{InteractionAttachmentRef{},second}};
+    EXPECT_EQ(CalculateInteractionSidecarBytes(record),first->retainedBytes()+second->retainedBytes()-owner->retainedBytes());
+    EXPECT_GT(CalculateInteractionSidecarBytes(record),8192U);
 }

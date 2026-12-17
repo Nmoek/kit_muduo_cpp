@@ -1,0 +1,43 @@
+services:
+  kit:
+    image: ${KIT_IMAGE:?Set KIT_IMAGE to an immutable version or digest}
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 90s
+    user: "10001:10001"
+    read_only: true
+    ports:
+      - "5555:5555"
+      - "20000-20019:20000-20019"
+    environment:
+      KIT_CONFIG_DB_PATH: /var/lib/kit/config/kit.sqlite
+      KIT_HISTORY_BACKEND: sqlite_local
+      KIT_HISTORY_DB_PATH: /var/lib/kit/history/history.sqlite
+      KIT_HISTORY_OBJECT_ROOT: /var/lib/kit/history/objects
+      KIT_HISTORY_EXPORT_ROOT: /var/lib/kit/history/exports
+      KIT_HISTORY_TEMP_ROOT: /var/lib/kit/history/tmp
+      KIT_HISTORY_CONTENT_DELIVERY: proxy
+    volumes:
+      - kit-config:/var/lib/kit/config
+      - kit-history:/var/lib/kit/history
+    tmpfs:
+      - /tmp:size=256m,mode=1770,uid=10001,gid=10001
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:5555/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+volumes:
+  kit-config:
+  kit-history:

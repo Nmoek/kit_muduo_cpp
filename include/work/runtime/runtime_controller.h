@@ -35,6 +35,8 @@ class ProjectSvcInterface;
 class ProtocolSvcInterface;
 struct Protocol;
 class ProtocolInteractionPublisher;
+class HistorySvcInterface;
+class HistoryCaptureSink;
 
 /// @brief 运行态操作类型
 enum class RuntimeOperationKind
@@ -302,6 +304,8 @@ public:
         size_t runtime_loop_capacity = 100);
 
     ~ProjectRuntimeManager() override = default;
+    void attachHistory(std::shared_ptr<HistorySvcInterface> service,std::shared_ptr<HistoryCaptureSink> sink)
+    { history_=std::move(service); history_sink_=std::move(sink); }
 
     void shutdown() override;
 
@@ -386,6 +390,9 @@ private:
     std::unordered_map<int64_t, std::shared_ptr<std::mutex>> project_locks_;
 
     std::shared_ptr<ProtocolInteractionPublisher> publisher_;
+    std::shared_ptr<HistorySvcInterface> history_;
+    std::shared_ptr<HistoryCaptureSink> history_sink_;
+    std::atomic_bool shutting_down_{false};
 
 };
 

@@ -52,6 +52,16 @@ using nljson = nlohmann::json;
 namespace kit_domain {
 
 namespace {
+HttpParseLimits BusinessCaptureLimits()
+{
+    HttpParseLimits limits;
+    limits.capture_wire = true;
+    limits.max_body_bytes = 64ULL << 20;
+    limits.max_wire_capture_bytes = 64ULL << 20;
+    limits.max_error_capture_bytes = 64ULL << 10;
+    return limits;
+}
+
 
 
 
@@ -78,7 +88,6 @@ void AttachHttpRequestCaptureFromContext(
     };
 
     obs.request.head_text = req->toHeaderString();
-    obs.request.body_bytes = req->bodyData();
     obs.request.expect_body_type = expect_body_type;
     obs.request.content_meta = req->contentMeta();
     obs.request.prefer_hex_text_for_binary = ProtocolBodyType::kBinary == expect_body_type;
@@ -96,7 +105,6 @@ void AttachHttpResponseCaptureFromContext(
     };
 
     obs.response.head_text = resp->toHeaderString();
-    obs.response.body_bytes = resp->bodyData();
     obs.response.expect_body_type = expect_body_type;
     obs.response.content_meta = resp->contentMeta();
     obs.response.prefer_hex_text_for_binary = ProtocolBodyType::kBinary == expect_body_type;
@@ -486,7 +494,7 @@ void HttpProjectServer::onConnect(kit_muduo::TcpConnectionPtr conn)
     {
         PJSERVER_F_INFO("==> new connection fd[%d][%s] \n", conn->fd(), conn->peerAddr().toIpPort().c_str());
 
-        conn->setContext(std::make_shared<HttpContext>());
+        conn->setContext(std::make_shared<HttpContext>(BusinessCaptureLimits()));
     }
     else
     {
@@ -512,6 +520,11 @@ void HttpProjectServer::onMessage(kit_muduo::TcpConnectionPtr conn, kit_muduo::B
         {
             PJSERVER_ERROR() << "http request parse error! " << std::endl;
             BadRequest400Servlet::Handle(conn, context);
+            if(context->parseError() == HttpParseError::kBodyTooLarge)
+            {
+                context->response()->setStateCode(413);
+                context->response()->setText("Payload Too Large");
+            }
             sendAndObserve(conn,
                 context,
                 nullptr,
@@ -559,7 +572,7 @@ void HttpProjectServer::onMessage(kit_muduo::TcpConnectionPtr conn, kit_muduo::B
             return;
         }
         // 重置conn中的上下文
-        context = std::make_shared<HttpContext>();
+        context = std::make_shared<HttpContext>(BusinessCaptureLimits());
         conn->setContext(context);
 
     }
@@ -602,24 +615,23 @@ void HttpProjectServer::sendAndObserve(TcpConnectionPtr conn,
     const std::string &message,
     bool close_after_send)
 {
-    auto resp = ctx->response();
-    auto response_bytes =
-        std::make_shared<std::vector<uint8_t>>(resp->toBytes());
-
-    ProtocolInteractionObservation obs = buildHttpObservation(ctx,
-        conn->peerAddr().toIpPort(),
-        result,
-        http_item,
-        message);
-
-    emitObserve(std::move(obs));
-
-    conn->send(*response_bytes);
-
-    if(close_after_send)
+    auto serialized = ctx->response()->serialize(
+        ctx->request()->method().toInt() == HttpRequest::Method::kHead);
+    auto obs = buildHttpObservation(ctx, conn->peerAddr().toIpPort(), result, http_item, message);
+    if(serialized.wire_bytes.size() > (64ULL << 20))
     {
-        conn->shutdown();
+        obs.response.wire_over_limit = true;
+        obs.response.wire_truncated = true;
+        serialized.wire_bytes.resize(64ULL << 10);
+        close_after_send = true;
     }
+    else if(serialized.body_length > 0)
+    {
+        obs.response.body_ranges = {{serialized.body_offset, serialized.body_length}};
+        obs.response.body_size = serialized.body_length;
+    }
+    obs.response.wire_bytes = kit_muduo::FreezeSharedBytes(std::move(serialized.wire_bytes));
+    submitResponseAndObserve(conn, std::move(obs), close_after_send, ctx->receiveStartedMonotonicMs());
 
 }
 
@@ -673,7 +685,7 @@ ProtocolInteractionObservation HttpProjectServer::buildHttpObservation(HttpConte
         // 解析上下文状态 <kExpectBody  说明请求头就是出错的
         else if(ctx->state() < HttpContext::kExpectBody)
         {
-            obs.request.raw_bytes = ctx->rawCapture();
+            obs.request.wire_error_sample = true;
         }
 
         AttachHttpResponseCaptureFromContext(
@@ -682,6 +694,16 @@ ProtocolInteractionObservation HttpProjectServer::buildHttpObservation(HttpConte
             ProtocolBodyType::kNone);
     }
     
+    auto capture = ctx->takeWireCapture();
+    obs.request.wire_bytes = std::move(capture.bytes);
+    obs.request.wire_truncated = capture.truncated;
+    obs.request.wire_over_limit = capture.over_limit;
+    obs.request.wire_error_sample = ctx->parseError() != HttpParseError::kNone;
+    if(!obs.request.wire_error_sample)
+    {
+        obs.request.body_ranges = std::move(capture.body_ranges);
+        obs.request.body_size = capture.body_size;
+    }
     return obs;
 
 }

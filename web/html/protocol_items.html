@@ -15,6 +15,7 @@
             <nav>
                 <ul>
                     <li><a href="main.html" class="active">协议测试</a></li>
+                    <li><a href="interaction_history.html">交互历史</a></li>
                     <li data-admin-users-nav hidden><a href="admin_users.html">用户管理</a></li>
                 </ul>
             </nav>
@@ -26,6 +27,7 @@
                     <h2 id="protocol-items-title">协议项管理</h2>
                     <p>配置当前测试服务下的请求校验和响应行为</p>
                 </div>
+                <a id="project-history-link" class="back-link" href="interaction_history.html">交互历史</a>
                 <button id="add-protocol-item" class="add-btn" disabled>+ 添加协议项</button>
             </div>
 
@@ -122,6 +124,7 @@
     <script src="../js/service_filters.js"></script>
     <script src="../js/mock_data.js"></script>
     <script src="../js/api.js"></script>
+    <script src="../js/history_notifications.js"></script>
     <script src="../js/auth.js"></script>
     <script src="../js/pagination.js"></script>
     <script src="../js/protocol_interaction_persistence.js"></script>
@@ -132,5 +135,10 @@
     <script src="../js/protocol_registry.js"></script>
     <script src="../js/main.js"></script>
     <script src="../js/protocol_items.js"></script>
+<script>
+    const historyLink = new URL(KitProxy.auth.buildPageUrl('interaction_history.html'), location.href);
+    historyLink.searchParams.set('projectId', new URLSearchParams(location.search).get('projectId') || '');
+    document.getElementById('project-history-link').href = historyLink.pathname + historyLink.search;
+</script>
 </body>
 </html>

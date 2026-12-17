@@ -32,6 +32,8 @@ struct HttpParseLimits
     size_t max_header_count{100};
     size_t max_body_bytes{16 * 1024 * 1024};
     size_t max_error_capture_bytes{1 * 1024};
+    bool capture_wire{false};
+    size_t max_wire_capture_bytes{64ULL << 20};
 };
 
 enum class HttpParseError
@@ -133,10 +135,12 @@ public:
         std::string cur_header;
         std::string cur_header_val;
         std::string url;
+        std::string method;
+        std::string version;
         std::unordered_map<std::string, std::string> headers;
     };
 
-    LLhttpParser(HttpContext *context);
+    explicit LLhttpParser(HttpContext *context, HttpParseLimits limits = {});
 
     bool parse(Buffer &buf) override;
 
@@ -191,6 +195,8 @@ private:
     HeaderContext head_ctx_;
     /// @brief 是否是暂停状态
     bool is_paused_;
+    const char* execute_base_{nullptr};
+    uint64_t message_consumed_{0};
 };
 
 

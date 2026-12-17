@@ -15,6 +15,8 @@
 #include "net/http/multiform.h"
 #include "nlohmann/json.hpp"
 
+#include "base/shared_bytes.h"
+
 #include <optional>
 
 namespace kit_domain {
@@ -111,10 +113,12 @@ struct InteractionAttachmentRef
     NLOHMANN_DEFINE_TYPE_INTRUSIVE(InteractionAttachmentRef, attachment_id, side, flag, kind, text, size, captured_size, truncated, binary_available, sha1)
 };
 
+InteractionPayloadKind ContentMetaToInteractionKind(const kit_muduo::http::ContentMeta& meta);
+
 struct BinarySidecar
 {
     InteractionAttachmentRef attachment_ref;
-    std::shared_ptr<const std::vector<uint8_t>> bytes{nullptr};
+    kit_muduo::SharedByteRanges::Ptr bytes{nullptr};
 };
 
 struct InteractionPayloadHint
@@ -191,6 +195,10 @@ struct InteractionBody
         const std::string &flag, 
         const InteractionCaptureOptions & options, 
         std::vector<BinarySidecar> &sidecars);
+
+    static InteractionBody BuildFromView(kit_muduo::SharedByteRanges::Ptr data,
+        const InteractionPayloadHint& hint, ProtocolSide side,
+        const InteractionCaptureOptions& options, std::vector<BinarySidecar>& sidecars);
 
     static InteractionBody BuildFromBytes(const std::vector<uint8_t> &data, 
         const InteractionPayloadHint &hint, 
