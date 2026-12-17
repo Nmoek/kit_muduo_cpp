@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-12-04 19:00:35
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "../test_log.h"
 #include "db/sqlite3/sqlite3.h"

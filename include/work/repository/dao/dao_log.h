@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-07-22 15:46:28
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 
 #include "base/log.h"

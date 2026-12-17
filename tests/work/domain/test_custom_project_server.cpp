@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-11-16 21:02:23
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 
 #include "../../test_log.h"

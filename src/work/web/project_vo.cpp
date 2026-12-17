@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-07-24 20:06:50
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "web/project_vo.h"
 

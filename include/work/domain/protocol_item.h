@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-08-26 16:12:28
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 
 #ifndef __KIT_DOMAIN_PROTOCOL_ITEM_H__

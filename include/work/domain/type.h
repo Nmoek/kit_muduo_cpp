@@ -5,7 +5,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-08-25 15:23:28
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_DOMAIN_TYPE_H__
 #define __KIT_DOMAIN_TYPE_H__

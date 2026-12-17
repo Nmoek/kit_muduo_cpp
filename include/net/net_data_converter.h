@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-11-07 11:02:34
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_NET_DATA_CONVERTER_H__
 #define __KIT_NET_DATA_CONVERTER_H__

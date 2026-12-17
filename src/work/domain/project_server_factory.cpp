@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 2.0
  * @date 2025-10-28
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "domain/domain_log.h"
 #include "domain/project_server_factory.h"

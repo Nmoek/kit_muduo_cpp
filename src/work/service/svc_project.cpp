@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-07-19 03:34:57
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "service/svc_project.h"
 #include "repository/repo_project.h"

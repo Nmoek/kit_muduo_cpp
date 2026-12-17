@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 2.0
  * @date 2025-10-28
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_DOMAIN_PROJECT_SERVER_FACTORY_H__
 #define __KIT_DOMAIN_PROJECT_SERVER_FACTORY_H__

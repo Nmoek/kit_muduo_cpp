@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-11-03 18:51:40
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "domain/custom_tcp_field_model.h"
 #include "domain/domain_log.h"

@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-07-19 02:34:53
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #include "application.h"
 #include "domain/protocol_interaction_hub.h"

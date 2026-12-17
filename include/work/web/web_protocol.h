@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-07-25 18:03:15
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_WEB_PROTOCOL_H__
 #define __KIT_WEB_PROTOCOL_H__

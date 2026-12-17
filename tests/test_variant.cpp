@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2026-01-14 15:34:23
- * @copyright Copyright (c) 2026 HIKRayin
+ * @copyright Copyright (c) 2026 Kewin Li
  */
 
 #include "gtest/gtest.h"

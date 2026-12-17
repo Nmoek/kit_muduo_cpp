@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-10-20 17:49:01
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 
 #include "base/time_stamp.h"

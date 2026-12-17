@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-11-03 16:38:59
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_CUSTOM_REQUEST_H__
 #define __KIT_CUSTOM_REQUEST_H__

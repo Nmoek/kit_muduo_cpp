@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-07-17 15:10:43
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_SVC_PROJECT_H__
 #define __KIT_SVC_PROJECT_H__
@@ -18,7 +18,7 @@
 
 namespace kit_domain
 {
-class Project;
+struct Project;
 class ProjectRepoInterface;
 
 class ProjectSvcInterface

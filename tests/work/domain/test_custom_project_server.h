@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-11-20 20:33:01
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_TEST_CUSTOM_PROJECT_SERVER_H__
 #define __KIT_TEST_CUSTOM_PROJECT_SERVER_H__

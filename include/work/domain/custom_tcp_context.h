@@ -4,7 +4,7 @@
  * @author ljk5
  * @version 1.0
  * @date 2025-11-03 15:19:07
- * @copyright Copyright (c) 2025 HIKRayin
+ * @copyright Copyright (c) 2025 Kewin Li
  */
 #ifndef __KIT_CUSTOM_TCP_CONTEXT_H__
 #define __KIT_CUSTOM_TCP_CONTEXT_H__
